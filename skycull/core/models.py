@@ -52,6 +52,10 @@ class ThresholdConfig:
     max_fwhm_px: float = 4.5
     max_eccentricity: float = 0.65
     max_faint_cloud: float = 1.2
+    sigma_multiplier: float = 2.5
+    drift_compensation: bool = False
+    drift_window: int = 9
+    target_group_key: str = ""
 
 
 @dataclass(slots=True)
@@ -64,6 +68,10 @@ class EffectiveThresholds:
     max_fwhm_px: float
     max_eccentricity: float
     max_faint_cloud: float
+    sigma_multiplier: float = 2.5
+    drift_compensation: bool = False
+    group_label: str = ""
+    group_thresholds: dict[str, EffectiveThresholds] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -103,6 +111,12 @@ class FrameRecord:
     bayer_pattern: str = ""
     width: int | None = None
     height: int | None = None
+    pixel_scale_arcsec: float | None = None
+    camera_name: str = ""
+    focal_length_mm: float | None = None
+    rotator_deg: float | None = None
+    focus_pos: int | None = None
+    binning: int | None = None
     star_count: int | None = None
     median_adu: float | None = None
     bg_rms: float | None = None
@@ -114,5 +128,7 @@ class FrameRecord:
     faint_cloud_score: float | None = None
     status: str = "PENDING"
     status_locked: bool = False
+    is_elongated: bool = False
+    match_note: str = ""
     reject_reasons: list[str] = field(default_factory=list)
     analyzed_at: str = ""

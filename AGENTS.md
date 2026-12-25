@@ -18,7 +18,7 @@
   - When running from source, resolve `./data/` relative to the repository root (`main.py` directory).
   - Never hardcode user-specific paths (e.g., `C:\Users\...`).
 - **Runtime Storage Layout:**
-  - `./data/skycull.db` — SQLite session, frame metrics & session goals database (schema v5)
+  - `./data/skycull.db` — SQLite session, frame metrics & session goals database (schema v7)
   - `./data/profiles/*.json` — N.I.N.A.-style free-text equipment profiles
   - `./data/presets/*.json` — Named culling threshold presets
   - `./data/logs/skycull.log` — Rotating application log & export manifests
@@ -48,14 +48,15 @@ SkyCull/
 ├── skycull/
 │   ├── __init__.py             # App name & version constants
 │   ├── app.py                  # QApplication bootstrap, theme setup, DB init
-│   ├── core/                   # Domain models, FITS I/O, SEP analyzer, exporter, XISF writer, QThread workers
+│   ├── core/                   # Domain models, FITS I/O, SEP analyzer, flat matcher, exporter, XISF writer, QThread workers
 │   │   ├── models.py
 │   │   ├── fits_parser.py
 │   │   ├── analyzer.py
+│   │   ├── flat_matcher.py
 │   │   ├── exporter.py
 │   │   ├── xisf_writer.py
 │   │   └── worker.py
-│   ├── db/                     # SQLite database initialization & migrations (v5)
+│   ├── db/                     # SQLite database initialization & migrations (v7)
 │   │   ├── database.py
 │   │   └── schema.py
 │   ├── ui/                     # PySide6 dark-mode UI

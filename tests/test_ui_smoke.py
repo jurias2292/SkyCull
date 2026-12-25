@@ -16,11 +16,15 @@ from PySide6.QtWidgets import QApplication
 from skycull import APP_VERSION
 from skycull.app import bootstrap_services, load_app_icon
 from skycull.core.models import FrameRecord
-from skycull.ui.dialogs.about_dialog import TERMS_ACK_SETTING_KEY, AboutDialog
+from skycull.ui.dialogs.about_dialog import (
+    TERMS_ACK_SETTING_KEY,
+    AboutDialog,
+    is_terms_acknowledged,
+)
 from skycull.ui.dialogs.equipment_profile_dialog import EquipmentProfileDialog
 from skycull.ui.dialogs.session_browser_dialog import SessionBrowserDialog
 from skycull.ui.dialogs.session_goals_dialog import SessionGoalsDialog
-from skycull.ui.main_window import MainWindow
+from skycull.ui.main_window import MainWindow, compute_adaptive_layout
 from skycull.ui.theme import get_stylesheet
 from skycull.utils.paths import get_asset_path
 
@@ -42,8 +46,9 @@ def test_main_window_boots_and_syncs_frame_selection(qapp: QApplication, tmp_pat
     window = MainWindow(paths=paths, db=db, profile_store=store)
 
     assert window.windowTitle() == "SkyCull"
-    assert APP_VERSION == "1.0.0"
+    assert APP_VERSION == "1.1.0"
     assert window.right_panel.current_operation_mode() == "COPY"
+    assert window.right_panel.open_dest_btn.isEnabled() is False
     assert get_asset_path("skycull_icon.ico").is_file()
     assert not load_app_icon().isNull()
     assert not window.windowIcon().isNull()
@@ -81,6 +86,8 @@ def test_main_window_boots_and_syncs_frame_selection(qapp: QApplication, tmp_pat
     assert "Delete" in window.left_panel.delete_preset_btn.toolTip()
     assert set(window.left_panel._help_buttons.keys()) == {
         "auto",
+        "sigma",
+        "drift",
         "stars",
         "median",
         "fwhm",
@@ -156,6 +163,9 @@ def test_main_window_boots_and_syncs_frame_selection(qapp: QApplication, tmp_pat
     assert window.center_panel.frame_title_lbl.text() == "M31_L_120s_0002.fits"
     assert window.center_panel.status_badge.text() == "REJECTED"
     assert window.center_panel._metric_labels["peak_sigma"].text() == "6.55σ"
+    # Verify FWHM arcsecond display when pixel scale is provided via Equipment Profile or header
+    window.center_panel.set_fallback_pixel_scale(1.5)
+    assert '9.3"' in window.center_panel._metric_labels["fwhm_hfr"].text()
     assert "Local obstruction / gradient" in window.center_panel.reject_reason_lbl.text()
     assert "M31" in window.right_panel.build_summary_text("unified")
     assert "M31" in window.right_panel.build_summary_text("astrobin")
@@ -199,14 +209,16 @@ def test_background_worker_analyzes_seestar_samples_and_persists(
     window.right_panel.execute_organize_flats()
     assert "0 flats" in window.statusBar().currentMessage()
 
-    # Dry-run preview table, background Copy export via Start button (auto-sorted into Lights/), & CSV export
+    # Dry-run preview table, background Copy export via Start button (auto-sorted into Destination/SkyCull/Lights/)
     export_dir = tmp_path / "export_out"
     window.right_panel.set_destination_dir(str(export_dir))
     plan = window.right_panel.preview_batch_rename()
     accepted_count = sum(1 for f in window._frames if f.status == "ACCEPTED")
     assert len(plan) == accepted_count
     assert window.right_panel.dry_run_table.rowCount() == accepted_count
-    assert all(t.destination.parent == (export_dir / "Lights").resolve() for t in plan)
+    assert all(t.destination.parent == (export_dir / "SkyCull" / "Lights").resolve() for t in plan)
+    # Picking a folder already named SkyCull must not nest SkyCull/SkyCull
+    assert window.right_panel._resolve_skycull_output_root(export_dir / "SkyCull") == (export_dir / "SkyCull")
 
     export_loop = QEventLoop()
     window.right_panel.start_export()
@@ -215,8 +227,10 @@ def test_background_worker_analyzes_seestar_samples_and_persists(
     QTimer.singleShot(15_000, export_loop.quit)
     export_loop.exec()
     assert "copied" in window.statusBar().currentMessage().lower()
-    assert len(list((export_dir / "Lights").glob("*.fit"))) == accepted_count
-    assert not (export_dir / "Flats").exists()
+    assert window.right_panel.open_dest_btn.isEnabled() is True
+    assert window.right_panel._last_exported_dir == (export_dir / "SkyCull")
+    assert len(list((export_dir / "SkyCull" / "Lights").glob("*.fit"))) == accepted_count
+    assert not (export_dir / "SkyCull" / "Flats").exists()
 
     # Auto-Stretch (STF) toggle -> Linear (unstretched) -> Manual slider -> STF restore
     assert window.center_panel.stretch_mode() == "stf"
@@ -381,18 +395,18 @@ def test_separate_calibration_origins_and_reset_session(
     QTimer.singleShot(15_000, export_loop.quit)
     export_loop.exec()
 
-    xisf_flat = export_dir / "Flats" / "flat_pick_1.xisf"
-    xisf_dark = export_dir / "Darks" / "cal_dark_1.xisf"
-    xisf_bias = export_dir / "Bias" / "cal_bias_1.xisf"
+    xisf_flat = export_dir / "SkyCull" / "Flats" / "flat_pick_1.xisf"
+    xisf_dark = export_dir / "SkyCull" / "Darks" / "cal_dark_1.xisf"
+    xisf_bias = export_dir / "SkyCull" / "Bias" / "cal_bias_1.xisf"
     assert xisf_flat.is_file()
-    assert (export_dir / "Flats" / "flat_pick_2.xisf").is_file()
-    assert not (export_dir / "Flats" / "flat_ignore_3.xisf").exists()
+    assert (export_dir / "SkyCull" / "Flats" / "flat_pick_2.xisf").is_file()
+    assert not (export_dir / "SkyCull" / "Flats" / "flat_ignore_3.xisf").exists()
     assert xisf_dark.is_file()
     assert xisf_bias.is_file()
     # Lights stay .fit untouched
-    exported_lights = list((export_dir / "Lights").glob("*.fit"))
+    exported_lights = list((export_dir / "SkyCull" / "Lights").glob("*.fit"))
     assert len(exported_lights) >= 1
-    assert not list((export_dir / "Lights").glob("*.xisf"))
+    assert not list((export_dir / "SkyCull" / "Lights").glob("*.xisf"))
     # Originals remain untouched
     assert (flats_dir / "flat_pick_1.fits").is_file()
     assert (darks_dir / "cal_dark_1.fits").is_file()
@@ -415,6 +429,7 @@ def test_separate_calibration_origins_and_reset_session(
     assert window.left_panel.flats_edit.text() == ""
     assert window.left_panel.darks_edit.text() == ""
     assert window.left_panel.bias_edit.text() == ""
+    assert window.right_panel.open_dest_btn.isEnabled() is False
     assert window.left_panel.calibration_intake_paths() == {}
     assert window.left_panel.session_name_edit.text() == "New Session"
     assert window._frames == []
@@ -521,30 +536,281 @@ def test_append_to_session_xisf_export_and_telescope_renaming(
     QTimer.singleShot(15_000, exp_loop.quit)
     exp_loop.exec()
 
-    assert (export_dir / "Flats" / "ZWO_Seestar_S30_Pro_MasterFlat_LP.xisf").is_file()
-    assert (export_dir / "Darks" / "ZWO_Seestar_S30_Pro_MasterDark_60s.xisf").is_file()
-    exported_lights = list((export_dir / "Lights").glob("ZWO_Seestar_S30_Pro_*.fit"))
+    assert (export_dir / "SkyCull" / "Flats" / "ZWO_Seestar_S30_Pro_MasterFlat_LP.xisf").is_file()
+    assert (export_dir / "SkyCull" / "Darks" / "ZWO_Seestar_S30_Pro_MasterDark_60s.xisf").is_file()
+    exported_lights = list((export_dir / "SkyCull" / "Lights").glob("ZWO_Seestar_S30_Pro_*.fit"))
     assert len(exported_lights) >= 1
     # Originals remain intact in Copy mode
     assert flat_xisf.is_file() and dark_xisf.is_file()
     window.close()
 
 
+def test_adaptive_initial_layout_scales_cleanly_across_resolutions() -> None:
+    """Verify screen-adaptive window & splitter sizing fits cleanly across common display sizes."""
+    for avail_w, avail_h in ((1366, 728), (1536, 824), (1920, 1040), (2560, 1400), (3840, 2100)):
+        win_w, win_h, col_sizes, row_sizes = compute_adaptive_layout(avail_w, avail_h)
+        assert win_w <= avail_w and win_h <= avail_h
+        assert sum(col_sizes) == win_w or col_sizes[1] >= 360
+        left_w, center_w, right_w = col_sizes
+        assert left_w >= 320 and right_w >= 330 and center_w >= 360
+        if avail_w >= 1920:
+            assert left_w >= 410 and right_w >= 420
+        top_h, strip_h = row_sizes
+        assert strip_h >= 174 and top_h >= 420
+
+
+def test_advanced_culling_ui_controls_reference_cutoff_and_elongated_badges(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Verify multi-group UI badges, sigma/drift controls, Reference-Frame cutoff, and Elongated badges."""
+    paths, db, store = bootstrap_services(base_dir=tmp_path)
+    window = MainWindow(paths=paths, db=db, profile_store=store)
+    window.suppress_completion_dialogs = True
+
+    frames = [
+        FrameRecord(
+            id=1,
+            file_name="L_30s_01.fit",
+            target_name="M31",
+            filter_name="L",
+            exposure_s=30.0,
+            star_count=900,
+            median_adu=3100.0,
+            bg_rms=40.0,
+            fwhm_px=3.0,
+            hfr_px=1.6,
+            eccentricity=0.38,
+            faint_cloud_score=0.10,
+            date_obs="2026-12-24T21:00:00",
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=2,
+            file_name="L_30s_02.fit",
+            target_name="M31",
+            filter_name="L",
+            exposure_s=30.0,
+            star_count=880,
+            median_adu=3150.0,
+            bg_rms=41.0,
+            fwhm_px=3.6,
+            hfr_px=1.9,
+            eccentricity=0.40,
+            faint_cloud_score=0.25,
+            date_obs="2026-12-24T21:05:00",
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=3,
+            file_name="L_30s_03_trailed.fit",
+            target_name="M31",
+            filter_name="L",
+            exposure_s=30.0,
+            star_count=850,
+            median_adu=3180.0,
+            bg_rms=42.0,
+            fwhm_px=4.8,
+            hfr_px=2.4,
+            eccentricity=0.78,
+            faint_cloud_score=0.40,
+            date_obs="2026-12-24T21:10:00",
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=4,
+            file_name="Ha_180s_01.fit",
+            target_name="M31",
+            filter_name="Ha",
+            exposure_s=180.0,
+            star_count=180,
+            median_adu=920.0,
+            bg_rms=18.0,
+            fwhm_px=3.1,
+            hfr_px=1.6,
+            eccentricity=0.37,
+            faint_cloud_score=0.05,
+            date_obs="2026-12-24T22:00:00",
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=5,
+            file_name="Ha_180s_02.fit",
+            target_name="M31",
+            filter_name="Ha",
+            exposure_s=180.0,
+            star_count=175,
+            median_adu=930.0,
+            bg_rms=18.5,
+            fwhm_px=3.2,
+            hfr_px=1.7,
+            eccentricity=0.39,
+            faint_cloud_score=0.08,
+            date_obs="2026-12-24T22:05:00",
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=6,
+            file_name="Ha_180s_03.fit",
+            target_name="M31",
+            filter_name="Ha",
+            exposure_s=180.0,
+            star_count=182,
+            median_adu=915.0,
+            bg_rms=17.8,
+            fwhm_px=3.15,
+            hfr_px=1.65,
+            eccentricity=0.36,
+            faint_cloud_score=0.06,
+            date_obs="2026-12-24T22:10:00",
+            status="ACCEPTED",
+        ),
+    ]
+    window.load_frames(frames)
+
+    # Multi-group summary indicator visible in both LeftIntakePanel and CenterInspectorPanel
+    assert "2 groups: L 30s, Ha 180s" in window.left_panel.group_summary_lbl.text()
+    assert "2 groups: L 30s, Ha 180s" in window.center_panel.group_badge.text()
+
+    # Trigger Auto evaluation via Sigma preset change (Strict 1.5σ) and check Elongated badges
+    window.left_panel.sigma_combo.setCurrentIndex(0)  # Strict (1.5σ)
+    assert window.left_panel.sigma_spin.value() == pytest.approx(1.5)
+    assert window._frames_by_id[3].is_elongated is True
+    assert window._frames_by_id[1].is_elongated is False
+    assert window.filmstrip_panel._cards[3].elongated_badge.isHidden() is False
+    assert window.filmstrip_panel._cards[1].elongated_badge.isHidden() is True
+
+    window.select_frame(3)
+    assert window.center_panel.elongated_badge.isHidden() is False
+    window.select_frame(2)
+    assert window.center_panel.elongated_badge.isHidden() is True
+
+    # Toggle rolling-median drift compensation in Auto mode
+    window.left_panel.drift_comp_chk.setChecked(True)
+    assert window.left_panel.current_thresholds().drift_compensation is True
+    assert "Rolling Drift" in window.left_panel.effective_hint_lbl.text()
+
+    # "Use Selected Frame as Cutoff" (frame #2: FWHM=3.6) unchecks Auto & updates Manual threshold immediately
+    assert window.center_panel.request_cutoff_from_current_frame("max_fwhm_px") is True
+    assert window.left_panel.auto_threshold_chk.isChecked() is False
+    assert window.left_panel.fwhm_spin.value() == pytest.approx(3.6)
+    # Frame #3 (FWHM=4.8 > 3.6) must now be REJECTED while frame #2 (FWHM=3.6 <= 3.6) stays ACCEPTED
+    assert window._frames_by_id[3].status == "REJECTED"
+    assert window._frames_by_id[2].status == "ACCEPTED"
+
+    # Set Star Count cutoff from frame #2 (880 stars) -> rejects frames with < 880 stars
+    assert window.center_panel.request_cutoff_from_current_frame("min_star_count") is True
+    assert window.left_panel.star_spin.value() == 880
+    assert window._frames_by_id[1].status == "ACCEPTED"
+    assert window._frames_by_id[4].status == "REJECTED"
+    window.close()
+
+
+def test_smart_flat_matcher_ui_toggle_and_export_filtering(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """Verify Auto-match Flats UI toggle marks matched/unmatched flats and filters dry-run preview."""
+    paths, db, store = bootstrap_services(base_dir=tmp_path)
+    window = MainWindow(paths=paths, db=db, profile_store=store)
+    window.suppress_completion_dialogs = True
+
+    frames = [
+        FrameRecord(
+            id=1,
+            file_path=str(tmp_path / "Light_M33_H.fit"),
+            file_name="Light_M33_H.fit",
+            frame_type="LIGHT",
+            target_name="M33",
+            filter_name="H",
+            obs_night="2026-08-18",
+            width=3840,
+            height=2160,
+            binning=1,
+            camera_name="ZWO ASI585MM Air",
+            focal_length_mm=384.0,
+            rotator_deg=122.0,
+            star_count=600,
+            median_adu=1200.0,
+            bg_rms=20.0,
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=2,
+            file_path=str(tmp_path / "Flat_384_H.fit"),
+            file_name="Flat_384_H.fit",
+            frame_type="FLAT",
+            filter_name="H",
+            obs_night="2026-08-18",
+            width=3840,
+            height=2160,
+            binning=1,
+            camera_name="ZWO ASI585MM Air",
+            focal_length_mm=384.0,
+            rotator_deg=122.0,
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=3,
+            file_path=str(tmp_path / "Flat_714_H.fit"),
+            file_name="Flat_714_H.fit",
+            frame_type="FLAT",
+            filter_name="H",
+            obs_night="2026-08-18",
+            width=3840,
+            height=2160,
+            binning=1,
+            camera_name="ZWO ASI585MM Air",
+            focal_length_mm=714.0,
+            rotator_deg=122.0,
+            status="ACCEPTED",
+        ),
+    ]
+    window.load_frames(frames)
+
+    # Toggle Auto-match Flats ON -> Flat #2 matched, Flat #3 rejected for 714mm != 384mm
+    window.left_panel.auto_match_flats_chk.setChecked(True)
+    assert window._frames_by_id[2].status == "ACCEPTED"
+    assert window._frames_by_id[3].status == "REJECTED"
+    assert "1/2 matched flats" in window.right_panel.flats_count_lbl.text()
+
+    window.select_frame(2)
+    assert window.center_panel.match_note_lbl.isHidden() is False
+    assert "384mm" in window.center_panel.match_note_lbl.text()
+
+    window.select_frame(3)
+    assert window.center_panel.reject_reason_lbl.isHidden() is False
+    assert "focal length" in window.center_panel.reject_reason_lbl.text()
+
+    # Dry-run calibration mapping includes ONLY the 1 matched flat
+    cal_plan = window.right_panel.preview_organize_calibration()
+    assert len(cal_plan) == 1
+    assert cal_plan[0].source.name == "Flat_384_H.fit"
+    window.close()
+
+
 def test_about_dialog_persists_terms_acknowledgment(qapp: QApplication, tmp_path: Path) -> None:
     paths, db, _store = bootstrap_services(base_dir=tmp_path)
-    dialog = AboutDialog(paths=paths, db=db)
+    assert is_terms_acknowledged(db) is False
 
-    assert not dialog.ack_checkbox.isChecked()
-    assert "Not yet accepted" in dialog.ack_status_lbl.text()
-    dialog.ack_checkbox.setChecked(True)
-    assert dialog.ack_status_lbl.text().startswith("Accepted on ")
-    dialog._save_and_close()
+    # First-launch startup gate requires checking the box before "Accept & Continue" enables
+    first_launch = AboutDialog(paths=paths, db=db, require_acceptance=True)
+    assert not first_launch.ack_checkbox.isChecked()
+    assert first_launch.close_btn.isEnabled() is False
+    assert first_launch.exit_btn is not None
+    assert "Not yet accepted" in first_launch.ack_status_lbl.text()
+
+    first_launch.ack_checkbox.setChecked(True)
+    assert first_launch.close_btn.isEnabled() is True
+    assert first_launch.ack_status_lbl.text().startswith("Accepted on ")
+    first_launch._save_and_close()
 
     stored = db.get_setting(TERMS_ACK_SETTING_KEY)
     assert stored is not None
-    dialog.close()
+    assert is_terms_acknowledged(db) is True
+    first_launch.close()
 
-    reopened = AboutDialog(paths=paths, db=db)
+    # Subsequent Help -> About shows Accepted on YYYY-MM-DD and won't trigger startup gate again
+    reopened = AboutDialog(paths=paths, db=db, require_acceptance=False)
     assert reopened.ack_checkbox.isChecked()
+    assert reopened.close_btn.isEnabled() is True
     assert reopened.ack_status_lbl.text() == f"Accepted on {stored[:10]}"
     reopened.close()

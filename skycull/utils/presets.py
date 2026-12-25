@@ -30,6 +30,8 @@ class ThresholdPreset:
     max_fwhm_px: float = 4.5
     max_eccentricity: float = 0.65
     max_faint_cloud: float = 1.2
+    sigma_multiplier: float = 2.5
+    drift_compensation: bool = False
     description: str = ""
 
     def to_threshold_config(self) -> ThresholdConfig:
@@ -40,6 +42,8 @@ class ThresholdPreset:
             max_fwhm_px=self.max_fwhm_px,
             max_eccentricity=self.max_eccentricity,
             max_faint_cloud=self.max_faint_cloud,
+            sigma_multiplier=self.sigma_multiplier,
+            drift_compensation=self.drift_compensation,
         )
 
     @classmethod
@@ -57,6 +61,8 @@ class ThresholdPreset:
             max_fwhm_px=float(config.max_fwhm_px),
             max_eccentricity=float(config.max_eccentricity),
             max_faint_cloud=float(config.max_faint_cloud),
+            sigma_multiplier=float(config.sigma_multiplier),
+            drift_compensation=bool(config.drift_compensation),
             description=description,
         )
 
@@ -73,6 +79,8 @@ class ThresholdPreset:
             max_fwhm_px=float(data.get("max_fwhm_px", 4.5)),
             max_eccentricity=float(data.get("max_eccentricity", 0.65)),
             max_faint_cloud=float(data.get("max_faint_cloud", 1.2)),
+            sigma_multiplier=float(data.get("sigma_multiplier", 2.5)),
+            drift_compensation=bool(data.get("drift_compensation", False)),
             description=str(data.get("description", "")),
         )
 

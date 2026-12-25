@@ -1,6 +1,6 @@
 """Pure-Python XISF 1.0 monolithic writer & reader for lossless FITS-to-XISF calibration export.
 
-Implements the PixInsight Extensible Image Serialization Format (XISF 1.0) monolithic
+Implements the Extensible Image Serialization Format (XISF 1.0) monolithic
 file layout:
   1. 16-byte binary signature header: ``b"XISF0100"`` + ``uint32(header_len)`` + ``uint32(0)``
   2. UTF-8 XML header containing ``<Image>`` metadata, ``<FITSKeyword>`` cards, and ``<Metadata>``
@@ -238,7 +238,7 @@ def _build_xisf_xml(
 
 
 def convert_fits_to_xisf(source_fits: str | Path, dest_xisf: str | Path) -> Path:
-    """Convert a FITS calibration file into a PixInsight-compatible monolithic XISF 1.0 file.
+    """Convert a FITS calibration file into a standard monolithic XISF 1.0 file.
 
     Preserves the original pixel dtype/bit depth and FITS header keywords without
     modifying or deleting ``source_fits``.

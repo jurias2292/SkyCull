@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QCloseEvent, QIcon
+from PySide6.QtGui import QAction, QCloseEvent, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
@@ -20,16 +20,23 @@ from PySide6.QtWidgets import (
 )
 
 from skycull import APP_NAME, APP_VERSION
-from skycull.core.analyzer import compute_auto_thresholds, evaluate_thresholds
+from skycull.core.analyzer import (
+    compute_auto_thresholds,
+    compute_relative_cloud_scores,
+    evaluate_thresholds,
+    format_filter_exposure_group,
+)
 from skycull.core.exporter import ExecutionResult
 from skycull.core.fits_parser import (
     auto_stretch_image,
+    compute_pixel_scale_arcsec,
     compute_stf_parameters,
     group_frames_by_night,
     load_fits_frame,
     prepare_preview_luminance,
     stretch_normalized_image,
 )
+from skycull.core.flat_matcher import match_flats_to_lights, reset_flat_matches
 from skycull.core.models import (
     EffectiveThresholds,
     EquipmentProfile,
@@ -56,6 +63,42 @@ from skycull.utils.presets import ThresholdPresetStore
 from skycull.utils.profiles import ProfileStore
 
 logger = logging.getLogger("skycull.ui.main_window")
+
+
+def compute_adaptive_layout(
+    avail_w: int,
+    avail_h: int,
+) -> tuple[int, int, list[int], list[int]]:
+    """Compute screen-adaptive initial window size and splitter widths/heights.
+
+    Ensures all controls in the Left and Right panes fit cleanly on first open across
+    common resolutions & Windows DPI scales (1366x768, 1080p, 1080p@125%, 1440p, 4K)
+    while leaving the user completely free to resize the window and splitters afterward.
+    """
+    safe_w = max(960, int(avail_w))
+    safe_h = max(680, int(avail_h))
+
+    win_w = min(safe_w, max(1240, min(2160, int(safe_w * 0.94))))
+    win_h = min(safe_h, max(760, min(1320, int(safe_h * 0.92))))
+    if safe_w > 1000:
+        win_w = min(win_w, safe_w - 20)
+    if safe_h > 720:
+        win_h = min(win_h, safe_h - 20)
+
+    if win_w >= 1650:
+        left_w = max(410, min(470, int(win_w * 0.255)))
+        right_w = max(420, min(490, int(win_w * 0.265)))
+    elif win_w >= 1360:
+        left_w = max(385, min(430, int(win_w * 0.285)))
+        right_w = max(395, min(440, int(win_w * 0.29)))
+    else:
+        left_w = max(320, int(win_w * 0.29))
+        right_w = max(330, int(win_w * 0.30))
+
+    center_w = max(360, win_w - left_w - right_w)
+    filmstrip_h = max(174, min(205, int(win_h * 0.21)))
+    top_h = max(420, win_h - filmstrip_h)
+    return win_w, win_h, [left_w, center_w, right_w], [top_h, filmstrip_h]
 
 
 class MainWindow(QMainWindow):
@@ -91,16 +134,18 @@ class MainWindow(QMainWindow):
                 if not icon.isNull():
                     self.setWindowIcon(icon)
                     break
-        self.resize(1440, 880)
-        self.setMinimumSize(1080, 680)
+        self.setMinimumSize(960, 640)
 
         self._build_menu_bar()
         self._build_workspace()
         self._build_status_bar()
         self._connect_signals()
+        self._apply_adaptive_initial_layout()
 
-        # Sync initial equipment profile into the right summary panel
-        self.right_panel.set_equipment_profile(self.left_panel.current_profile())
+        # Sync initial equipment profile into the right summary panel & inspector image-scale fallback
+        initial_profile = self.left_panel.current_profile()
+        self.right_panel.set_equipment_profile(initial_profile)
+        self._sync_profile_pixel_scale(initial_profile)
 
     def _build_menu_bar(self) -> None:
         menu_bar = self.menuBar()
@@ -163,11 +208,15 @@ class MainWindow(QMainWindow):
         self.right_panel = RightExportPanel(manifest_dir=self.paths.logs_dir)
         self.filmstrip_panel = BottomFilmstripPanel()
 
+        self.left_panel.setMinimumWidth(250)
+        self.center_panel.setMinimumWidth(320)
+        self.right_panel.setMinimumWidth(260)
+
         self.columns_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.columns_splitter.addWidget(self.left_panel)
         self.columns_splitter.addWidget(self.center_panel)
         self.columns_splitter.addWidget(self.right_panel)
-        self.columns_splitter.setSizes([365, 705, 370])
+        self.columns_splitter.setChildrenCollapsible(False)
         self.columns_splitter.setStretchFactor(0, 0)
         self.columns_splitter.setStretchFactor(1, 1)
         self.columns_splitter.setStretchFactor(2, 0)
@@ -175,12 +224,32 @@ class MainWindow(QMainWindow):
         self.main_splitter = QSplitter(Qt.Orientation.Vertical)
         self.main_splitter.addWidget(self.columns_splitter)
         self.main_splitter.addWidget(self.filmstrip_panel)
-        self.main_splitter.setSizes([710, 170])
+        self.main_splitter.setChildrenCollapsible(False)
         self.main_splitter.setStretchFactor(0, 1)
         self.main_splitter.setStretchFactor(1, 0)
 
         root_layout.addWidget(self.main_splitter)
         self.setCentralWidget(central)
+
+    def _apply_adaptive_initial_layout(self) -> None:
+        """Size window & panes adaptively to the current screen's available resolution."""
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            avail_w, avail_h = avail.width(), avail.height()
+            origin_x, origin_y = avail.x(), avail.y()
+        else:
+            avail_w, avail_h = 1920, 1040
+            origin_x, origin_y = 0, 0
+
+        win_w, win_h, col_sizes, row_sizes = compute_adaptive_layout(avail_w, avail_h)
+        self.resize(win_w, win_h)
+        self.move(
+            origin_x + max(0, (avail_w - win_w) // 2),
+            origin_y + max(0, (avail_h - win_h) // 2),
+        )
+        self.columns_splitter.setSizes(col_sizes)
+        self.main_splitter.setSizes(row_sizes)
 
     def _build_status_bar(self) -> None:
         bar = QStatusBar()
@@ -213,12 +282,14 @@ class MainWindow(QMainWindow):
         self.left_panel.scan_requested.connect(self._on_scan_requested)
         self.left_panel.reset_session_requested.connect(self.reset_session)
         self.left_panel.cancel_requested.connect(self._on_cancel_requested)
+        self.left_panel.auto_match_flats_toggled.connect(self._on_auto_match_flats_toggled)
         self.left_panel.browse_sessions_requested.connect(self.show_session_browser)
         self.left_panel.session_goals_requested.connect(self.show_session_goals)
 
         self.filmstrip_panel.frame_selected.connect(self.select_frame)
         self.center_panel.frame_selected.connect(self.select_frame)
         self.center_panel.frame_status_requested.connect(self._on_frame_status_requested)
+        self.center_panel.cutoff_from_frame_requested.connect(self._on_cutoff_from_frame_requested)
         self.center_panel.stretch_toggled.connect(self._on_stretch_toggled)
         self.center_panel.manual_stretch_changed.connect(self._on_manual_stretch_changed)
 
@@ -234,6 +305,21 @@ class MainWindow(QMainWindow):
     def _on_destination_changed(self, path: str) -> None:
         self.statusBar().showMessage(f"Destination folder set: {path or '(none)'}")
 
+    def _sync_filter_exposure_groups(self, frames: Sequence[FrameRecord]) -> list[str]:
+        """Extract unique Filter + Exposure group labels and update Left/Center group indicators."""
+        labels: list[str] = []
+        seen: set[str] = set()
+        for f in frames:
+            if f.frame_type not in ("LIGHT", "UNKNOWN"):
+                continue
+            label = format_filter_exposure_group(f)
+            if label not in seen:
+                seen.add(label)
+                labels.append(label)
+        self.left_panel.set_filter_exposure_groups(labels)
+        self.center_panel.set_filter_exposure_groups(labels)
+        return labels
+
     def _clear_in_memory_session_state(self) -> None:
         """Clear active in-memory frames, preview, metrics, scatter plot, and filmstrip without touching DB."""
         self._active_session = None
@@ -244,10 +330,12 @@ class MainWindow(QMainWindow):
         self._selected_frame_id = None
         self.center_panel.set_frames([])
         self.center_panel.display_frame(None)
+        self.center_panel.set_filter_exposure_groups([])
         self.filmstrip_panel.set_frames([])
         self.right_panel.set_session(None)
         self.right_panel.set_frames([])
         self.left_panel.set_nights_summary({})
+        self.left_panel.set_filter_exposure_groups([])
 
     def reset_session(self) -> None:
         """Reset all origin selectors and loaded session views while preserving SQLite, profiles, and presets."""
@@ -258,6 +346,7 @@ class MainWindow(QMainWindow):
         self._clear_in_memory_session_state()
         self.left_panel.reset_session_ui()
         self.right_panel.set_origin_dir("")
+        self.right_panel.reset_export_state()
         self.statusBar().showMessage(
             "Session cleared — saved sessions, equipment profiles, and presets remain intact."
         )
@@ -336,6 +425,7 @@ class MainWindow(QMainWindow):
             cache_dir=self.paths.cache_dir,
             existing_session=existing_session,
             existing_frames=existing_frames,
+            auto_match_flats=self.left_panel.auto_match_flats_enabled(),
             parent=self,
         )
         worker.progress.connect(self._on_worker_progress)
@@ -365,6 +455,7 @@ class MainWindow(QMainWindow):
         self.left_panel.set_busy(False)
         self.left_panel.set_auto_session_name(session.name)
         self.left_panel.set_nights_summary(group_frames_by_night(frames))
+        self._sync_filter_exposure_groups(frames)
         self.left_panel.set_effective_thresholds_hint(effective)
         self.right_panel.set_session(session)
 
@@ -375,38 +466,44 @@ class MainWindow(QMainWindow):
         self.load_frames(frames, thumbnails=merged_thumbs)
 
         lights = [f for f in frames if f.frame_type in ("LIGHT", "UNKNOWN")]
-        flats = sum(1 for f in frames if f.frame_type == "FLAT")
+        total_flats = sum(1 for f in frames if f.frame_type == "FLAT")
+        matched_flats = sum(1 for f in frames if f.frame_type == "FLAT" and f.status != "REJECTED")
         darks = sum(1 for f in frames if f.frame_type == "DARK")
         biases = sum(1 for f in frames if f.frame_type == "BIAS")
         accepted = sum(1 for f in lights if f.status == "ACCEPTED")
         rejected = sum(1 for f in lights if f.status == "REJECTED")
+        flats_txt = (
+            f"{matched_flats}/{total_flats} matched flats"
+            if matched_flats != total_flats
+            else f"{total_flats} flats"
+        )
 
         if was_append:
             dup_note = f" ({skipped_dups} duplicate(s) skipped)" if skipped_dups else ""
             summary_msg = (
                 f"Appended {added_count} new frame(s) to '{session.name}'{dup_note} — "
                 f"total: {len(lights)} lights ({accepted} accepted, {rejected} rejected), "
-                f"{flats}F/{darks}D/{biases}B calibration."
+                f"{flats_txt}, {darks}D/{biases}B calibration."
             )
             dialog_title = "Frames Appended"
             dialog_body = (
                 f"Added {added_count} new frame(s) to the current session{dup_note}.\n\n"
                 f"Session: {session.name}\n"
                 f"Total light frames: {len(lights)} ({accepted} accepted, {rejected} rejected)\n"
-                f"Total calibration frames: {flats} flats, {darks} darks, {biases} biases"
+                f"Total calibration frames: {flats_txt}, {darks} darks, {biases} biases"
             )
         else:
             summary_msg = (
                 f"Your files have been loaded and analyzed — '{session.name}': "
                 f"{len(lights)} lights ({accepted} accepted, {rejected} rejected), "
-                f"{flats}F/{darks}D/{biases}B calibration."
+                f"{flats_txt}, {darks}D/{biases}B calibration."
             )
             dialog_title = "Analysis Complete"
             dialog_body = (
                 f"Your files have been loaded and analyzed.\n\n"
                 f"Session: {session.name}\n"
                 f"Light frames: {len(lights)} ({accepted} accepted, {rejected} rejected)\n"
-                f"Calibration frames: {flats} flats, {darks} darks, {biases} biases"
+                f"Calibration frames: {flats_txt}, {darks} darks, {biases} biases"
             )
 
         self.statusBar().showMessage(summary_msg)
@@ -445,6 +542,7 @@ class MainWindow(QMainWindow):
         if thumbnails is not None:
             self._thumbnails_by_id = dict(thumbnails)
 
+        self._sync_filter_exposure_groups(self._frames)
         self.center_panel.set_frames(self._frames)
         self.filmstrip_panel.set_frames(self._frames, thumbnails=self._thumbnails_by_id)
         self.right_panel.set_frames(self._frames)
@@ -578,16 +676,44 @@ class MainWindow(QMainWindow):
         if self._selected_frame_id is not None:
             self.select_frame(self._selected_frame_id)
 
+    def _on_cutoff_from_frame_requested(self, metric_key: str, value: object) -> None:
+        """Copy the currently inspected frame's metric(s) into Manual threshold sliders and re-evaluate."""
+        self.left_panel.set_manual_cutoff_from_frame(metric_key, value)  # type: ignore[arg-type]
+        if metric_key == "all":
+            self.statusBar().showMessage(
+                "Manual cutoffs set from selected reference frame — thresholds re-evaluated."
+            )
+        else:
+            friendly = {
+                "min_star_count": "Min Star Count",
+                "max_median_adu": "Max Median / BG",
+                "max_fwhm_px": "Max FWHM / HFR",
+                "max_eccentricity": "Max Eccentricity",
+                "max_faint_cloud": "Max Faint-Cloud Score",
+            }.get(metric_key, metric_key)
+            self.statusBar().showMessage(
+                f"Set manual {friendly} cutoff to {value:g} from selected frame."
+                if isinstance(value, (int, float))
+                else f"Set manual {friendly} cutoff from selected frame."
+            )
+
     def _on_thresholds_changed(self, config: ThresholdConfig) -> None:
         if not self._frames:
-            mode = "Auto" if config.auto_mode else "Manual"
+            mode = f"Auto ({config.sigma_multiplier:.1f}σ)" if config.auto_mode else "Manual"
             self.statusBar().showMessage(
                 f"Thresholds updated ({mode}): Stars≥{config.min_star_count}, "
                 f"Median≤{config.max_median_adu:.0f}, FWHM≤{config.max_fwhm_px:.1f}px"
             )
             return
 
+        compute_relative_cloud_scores(
+            self._frames,
+            drift_compensation=config.drift_compensation if config.auto_mode else False,
+            drift_window=config.drift_window,
+        )
         effective = evaluate_thresholds(self._frames, config, respect_locked=True)
+        if self.left_panel.auto_match_flats_enabled():
+            match_flats_to_lights(self._frames, respect_locked=True)
         self.db.update_frame_statuses(self._frames)
         self.left_panel.set_effective_thresholds_hint(effective)
         self.center_panel.set_frames(self._frames)
@@ -600,14 +726,40 @@ class MainWindow(QMainWindow):
         lights = [f for f in self._frames if f.frame_type in ("LIGHT", "UNKNOWN")]
         accepted = sum(1 for f in lights if f.status == "ACCEPTED")
         rejected = sum(1 for f in lights if f.status == "REJECTED")
-        mode = "Auto" if effective.auto_mode else "Manual"
+        mode = (
+            f"Auto ({effective.sigma_multiplier:.1f}σ)"
+            if effective.auto_mode
+            else "Manual"
+        )
         self.statusBar().showMessage(
             f"{mode} thresholds applied: {accepted} accepted, {rejected} rejected "
             f"(Cloud ≤ {effective.max_faint_cloud:.2f})."
         )
 
+    @staticmethod
+    def _parse_profile_float(raw: str) -> float | None:
+        cleaned = (raw or "").strip()
+        if not cleaned:
+            return None
+        # Allow entries like "3.76 um", "400mm", "2.9"
+        import re
+
+        match = re.search(r"[-+]?\d+(?:\.\d+)?", cleaned)
+        if not match:
+            return None
+        try:
+            return float(match.group(0))
+        except ValueError:
+            return None
+
+    def _sync_profile_pixel_scale(self, profile: EquipmentProfile) -> None:
+        px = self._parse_profile_float(profile.pixel_size_um)
+        fl = self._parse_profile_float(profile.focal_length_mm)
+        self.center_panel.set_fallback_pixel_scale(compute_pixel_scale_arcsec(px, fl))
+
     def _on_profile_changed(self, profile: EquipmentProfile) -> None:
         self.right_panel.set_equipment_profile(profile)
+        self._sync_profile_pixel_scale(profile)
         self.statusBar().showMessage(f"Active equipment profile: {profile.name}")
 
     def _on_operation_mode_changed(self, mode: str) -> None:
@@ -623,6 +775,35 @@ class MainWindow(QMainWindow):
                 "color: #bbf7d0; background-color: #132a1d; border: 1px solid #22c55e; "
                 "border-radius: 4px; padding: 1px 8px; font-weight: 600;"
             )
+
+    def _on_auto_match_flats_toggled(self, enabled: bool) -> None:
+        if not self._frames:
+            self.statusBar().showMessage(
+                "Smart Flat Matching enabled — Flats will be matched against Lights on scan."
+                if enabled
+                else "Smart Flat Matching disabled."
+            )
+            return
+
+        if enabled:
+            summary = match_flats_to_lights(self._frames, respect_locked=True)
+            msg = f"Smart Flat Match: {summary.matched_flats}/{summary.total_flats} flat(s) matched"
+            if summary.matched_filters:
+                msg += f" ({', '.join(summary.matched_filters)})"
+            if summary.missing_filters:
+                msg += f" · Missing flats for: {', '.join(summary.missing_filters)}"
+        else:
+            reset_flat_matches(self._frames, respect_locked=True)
+            total_flats = sum(1 for f in self._frames if f.frame_type == "FLAT")
+            msg = f"Smart Flat Matching disabled — {total_flats} flat(s) restored to Accepted."
+
+        self.db.update_frame_statuses(self._frames)
+        if self._selected_frame_id is not None:
+            self.center_panel.display_frame(self._frames_by_id.get(self._selected_frame_id))
+        self.filmstrip_panel.set_frames(self._frames, thumbnails=self._thumbnails_by_id)
+        self.filmstrip_panel.select_frame(self._selected_frame_id)
+        self.right_panel.set_frames(self._frames)
+        self.statusBar().showMessage(msg)
 
     def _on_scan_requested(self) -> None:
         lights = self.left_panel.selected_intake_paths()
@@ -673,7 +854,12 @@ class MainWindow(QMainWindow):
         self.right_panel.set_destination_dir(session.destination_dir)
         self.right_panel.set_session(session)
 
-        effective = compute_auto_thresholds(frames, self.left_panel.current_thresholds())
+        self._sync_filter_exposure_groups(frames)
+        effective = evaluate_thresholds(
+            frames,
+            self.left_panel.current_thresholds(),
+            respect_locked=True,
+        )
         self.left_panel.set_effective_thresholds_hint(effective)
 
         cached_thumbs = load_session_thumbnails_from_cache(

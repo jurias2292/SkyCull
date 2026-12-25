@@ -38,7 +38,19 @@ def test_database_initializes_schema_and_user_version(tmp_path: Path) -> None:
         "app_settings",
         "session_goals",
     }.issubset(tables)
-    assert {"obs_night", "bayer_pattern", "bg_spatial_std", "bg_peak_sigma", "telescope_name"}.issubset(frame_cols)
+    assert {
+        "obs_night",
+        "bayer_pattern",
+        "bg_spatial_std",
+        "bg_peak_sigma",
+        "telescope_name",
+        "pixel_scale_arcsec",
+        "camera_name",
+        "focal_length_mm",
+        "rotator_deg",
+        "focus_pos",
+        "binning",
+    }.issubset(frame_cols)
 
 
 def test_migrations_upgrade_v1_database_without_data_loss(tmp_path: Path) -> None:

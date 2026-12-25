@@ -22,20 +22,36 @@ from skycull.utils.paths import AppPaths
 TERMS_ACK_SETTING_KEY = "terms_acknowledged_at"
 
 
+def is_terms_acknowledged(db: Database) -> bool:
+    """Return True if the user has already accepted SkyCull's backup/safety disclaimer."""
+    return bool((db.get_setting(TERMS_ACK_SETTING_KEY) or "").strip())
+
+
 class AboutDialog(QDialog):
-    """Offline About dialog with data-safety & backup responsibility disclaimer."""
+    """Offline About dialog with data-safety & backup responsibility disclaimer.
+
+    When ``require_acceptance=True`` (used automatically on first launch before the
+    disclaimer has been accepted), the user must check the acknowledgment box and
+    click ``Accept & Continue`` to proceed, or click ``Exit`` to close without launching.
+    """
 
     def __init__(
         self,
         paths: AppPaths,
         db: Database,
+        require_acceptance: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._paths = paths
         self._db = db
-        self.setWindowTitle(f"About {APP_NAME}")
-        self.setMinimumWidth(480)
+        self._require_acceptance = require_acceptance
+        self.setWindowTitle(
+            f"Welcome to {APP_NAME} — Disclaimer & Terms"
+            if require_acceptance
+            else f"About {APP_NAME}"
+        )
+        self.setMinimumWidth(500)
         self.setModal(True)
         self._build_ui()
 
@@ -84,18 +100,31 @@ class AboutDialog(QDialog):
             "I understand and accept responsibility for verifying backups before moving or renaming files."
         )
         self.ack_checkbox.setChecked(bool(acknowledged_at))
-        self.ack_checkbox.toggled.connect(self._update_ack_status_label)
+        self.ack_checkbox.toggled.connect(self._on_ack_toggled)
 
         self.ack_status_lbl = QLabel()
-        self._update_ack_status_label(bool(acknowledged_at))
 
         btn_row = QHBoxLayout()
         btn_row.addWidget(self.ack_status_lbl)
         btn_row.addStretch(1)
-        close_btn = QPushButton("Close")
-        close_btn.setProperty("variant", "primary")
-        close_btn.clicked.connect(self._save_and_close)
-        btn_row.addWidget(close_btn)
+
+        if self._require_acceptance:
+            self.exit_btn = QPushButton("Exit")
+            self.exit_btn.clicked.connect(self.reject)
+            self.close_btn = QPushButton("Accept && Continue")
+            self.close_btn.setProperty("variant", "primary")
+            self.close_btn.setEnabled(bool(acknowledged_at))
+            self.close_btn.clicked.connect(self._save_and_close)
+            btn_row.addWidget(self.exit_btn)
+            btn_row.addWidget(self.close_btn)
+        else:
+            self.exit_btn = None
+            self.close_btn = QPushButton("Close")
+            self.close_btn.setProperty("variant", "primary")
+            self.close_btn.clicked.connect(self._save_and_close)
+            btn_row.addWidget(self.close_btn)
+
+        self._update_ack_status_label(bool(acknowledged_at))
 
         layout.addWidget(title)
         layout.addWidget(subtitle)
@@ -109,6 +138,11 @@ class AboutDialog(QDialog):
         if not raw_stamp:
             return datetime.now(timezone.utc).strftime("%Y-%m-%d")
         return str(raw_stamp).strip()[:10]
+
+    def _on_ack_toggled(self, checked: bool) -> None:
+        self._update_ack_status_label(checked)
+        if self._require_acceptance:
+            self.close_btn.setEnabled(checked or bool(self._stored_ack_at))
 
     def _update_ack_status_label(self, checked: bool) -> None:
         if self._stored_ack_at or checked:
@@ -126,6 +160,8 @@ class AboutDialog(QDialog):
             self.ack_status_lbl.style().polish(self.ack_status_lbl)
 
     def _save_and_close(self) -> None:
+        if self._require_acceptance and not self.ack_checkbox.isChecked():
+            return
         if self.ack_checkbox.isChecked() and not self._db.get_setting(TERMS_ACK_SETTING_KEY):
             stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             self._db.set_setting(TERMS_ACK_SETTING_KEY, stamp)

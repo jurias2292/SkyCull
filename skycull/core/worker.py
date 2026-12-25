@@ -28,6 +28,7 @@ from skycull.core.fits_parser import (
     discover_fits_files,
     group_frames_by_night,
 )
+from skycull.core.flat_matcher import match_flats_to_lights
 from skycull.core.models import FrameRecord, SessionRecord, ThresholdConfig
 from skycull.core.xisf_writer import convert_fits_to_xisf
 from skycull.db.database import Database
@@ -108,6 +109,7 @@ class FitsAnalysisWorker(QThread):
         calibration_paths: Mapping[str, Sequence[str | Path]] | None = None,
         existing_session: SessionRecord | None = None,
         existing_frames: Sequence[FrameRecord] | None = None,
+        auto_match_flats: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -130,6 +132,7 @@ class FitsAnalysisWorker(QThread):
         self._thumbnail_max_dim = thumbnail_max_dim
         self._existing_session = existing_session
         self._existing_frames = list(existing_frames) if existing_frames is not None else []
+        self._auto_match_flats = bool(auto_match_flats)
         self.was_append: bool = existing_session is not None and existing_session.id is not None
         self.added_count: int = 0
         self.skipped_duplicates: int = 0
@@ -232,13 +235,19 @@ class FitsAnalysisWorker(QThread):
                 self.failed.emit("No readable FITS or XISF frames could be analyzed.")
                 return
 
-            # Compute relative faint-cloud scores and apply Auto/Manual thresholds
-            compute_relative_cloud_scores(frames)
+            # Compute relative faint-cloud scores (respecting optional rolling-median drift baseline)
+            compute_relative_cloud_scores(
+                frames,
+                drift_compensation=self._threshold_config.drift_compensation,
+                drift_window=self._threshold_config.drift_window,
+            )
             effective = evaluate_thresholds(
                 frames,
                 self._threshold_config,
                 respect_locked=self.was_append,
             )
+            if self._auto_match_flats:
+                match_flats_to_lights(frames, respect_locked=self.was_append)
 
             target_name = next((f.target_name for f in frames if f.target_name), "")
             db = Database(self._db_path)

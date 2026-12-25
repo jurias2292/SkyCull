@@ -100,6 +100,20 @@ class FilmstripCard(QFrame):
         )
         self.set_thumbnail(thumbnail)
 
+        # Subtle top-right overlay badge for elongated / trailed star frames
+        self.elongated_badge = QLabel("Elongated", self.thumb_lbl)
+        self.elongated_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.elongated_badge.setStyleSheet(
+            "background-color: rgba(46, 34, 18, 225); color: #fde68a; "
+            f"border: 1px solid {PALETTE['warn']}; border-radius: 6px; "
+            "padding: 0px 4px; font-size: 6.8pt; font-weight: 700;"
+        )
+        self.elongated_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.elongated_badge.setFixedSize(62, 16)
+        self.elongated_badge.move(79, 3)
+        self.elongated_badge.setVisible(bool(frame.is_elongated))
+        self.elongated_badge.raise_()
+
         short_name = frame.file_name or f"Frame #{frame_id}"
         if len(short_name) > 20:
             short_name = f"…{short_name[-19:]}"
@@ -241,7 +255,7 @@ class BottomFilmstripPanel(QWidget):
         self._strip_layout.setSpacing(8)
 
         self._empty_lbl = QLabel(
-            "No FITS frames loaded yet — drag & drop files or select an Origin folder in the left panel."
+            "No FITS/XISF frames loaded yet — select Origin folders or files in the left panel."
         )
         self._empty_lbl.setProperty("role", "muted")
         self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
