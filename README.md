@@ -69,3 +69,10 @@ Build the standalone portable Windows executable (`dist/SkyCull/SkyCull.exe`, au
 ```powershell
 .\build_windows.ps1
 ```
+
+---
+
+## License
+
+Copyright (c) 2026 Jose Urias — **All Rights Reserved (Free for Personal, Non-Commercial Use)**.  
+See [LICENSE](LICENSE) for full terms, restrictions, and collaboration/integration permission inquiries.
