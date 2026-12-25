@@ -15,9 +15,11 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QSlider,
     QSplitter,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -254,11 +256,15 @@ class CenterInspectorPanel(QWidget):
     frame_status_requested = Signal(int, str)
     stretch_toggled = Signal(bool)
     manual_stretch_changed = Signal(float, float, float)  # shadows, midtone, highlights
+    cutoff_from_frame_requested = Signal(str, object)  # metric_key ("min_star_count", ..., "all"), value
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._current_frame_id: int | None = None
+        self._current_frame: FrameRecord | None = None
+        self._fallback_pixel_scale_arcsec: float | None = None
         self._metric_labels: dict[str, QLabel] = {}
+        self._cutoff_buttons: dict[str, QToolButton] = {}
         self._updating_stretch_controls = False
         self._stretch_mode: str = "stf"  # "stf" | "linear" | "manual"
         self._build_ui()
@@ -380,13 +386,53 @@ class CenterInspectorPanel(QWidget):
         layout.setSpacing(6)
 
         header = QHBoxLayout()
+        header.setSpacing(6)
         title = QLabel("Live Frame Quality Readout")
         title.setProperty("role", "sectionHeader")
 
+        self.group_badge = QLabel("")
+        self.group_badge.setStyleSheet(
+            f"background-color: {PALETTE['bg_input']}; color: {PALETTE['accent']}; "
+            f"border: 1px solid {PALETTE['border_strong']}; border-radius: 10px; "
+            "padding: 2px 8px; font-size: 8pt; font-weight: 600;"
+        )
+        self.group_badge.setVisible(False)
+
+        self.elongated_badge = QLabel("Elongated")
+        self.elongated_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.elongated_badge.setStyleSheet(
+            f"background-color: {PALETTE['warn_bg']}; color: #fde68a; "
+            f"border: 1px solid {PALETTE['warn']}; border-radius: 10px; "
+            "padding: 2px 8px; font-size: 8pt; font-weight: 700;"
+        )
+        self.elongated_badge.setToolTip(
+            "Star elongation / trailing detected (high eccentricity — possible wind gust or guiding bump)."
+        )
+        self.elongated_badge.setVisible(False)
+
         self.status_badge = QLabel("PENDING")
         self.status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_badge.setFixedWidth(92)
+        self.status_badge.setFixedWidth(86)
         self._style_status_badge("PENDING")
+
+        self.use_cutoff_btn = QToolButton()
+        self.use_cutoff_btn.setText("Use as Cutoff")
+        self.use_cutoff_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.use_cutoff_btn.setToolTip(
+            "Copy a metric (or all 5 metrics) from this selected frame directly into the Manual "
+            "rejection threshold sliders and re-evaluate immediately."
+        )
+        self.use_cutoff_btn.setStyleSheet(
+            f"QToolButton {{ background-color: {PALETTE['bg_input']}; color: {PALETTE['accent']}; "
+            f"border: 1px solid {PALETTE['border_strong']}; border-radius: 4px; "
+            "padding: 3px 8px; font-size: 8.5pt; font-weight: 600; }"
+            f"QToolButton:hover {{ border-color: {PALETTE['accent']}; background-color: {PALETTE['bg_hover']}; }}"
+            "QToolButton::menu-indicator { image: none; }"
+        )
+        self.use_cutoff_menu = QMenu(self.use_cutoff_btn)
+        self.use_cutoff_menu.aboutToShow.connect(self._populate_cutoff_menu)
+        self.use_cutoff_btn.setMenu(self.use_cutoff_menu)
+        self.use_cutoff_btn.setEnabled(False)
 
         self.accept_btn = QPushButton("Accept")
         self.accept_btn.setProperty("variant", "accept")
@@ -396,8 +442,11 @@ class CenterInspectorPanel(QWidget):
         self.reject_btn.clicked.connect(lambda: self._emit_status("REJECTED"))
 
         header.addWidget(title)
+        header.addWidget(self.group_badge)
         header.addStretch(1)
+        header.addWidget(self.elongated_badge)
         header.addWidget(self.status_badge)
+        header.addWidget(self.use_cutoff_btn)
         header.addWidget(self.accept_btn)
         header.addWidget(self.reject_btn)
 
@@ -410,9 +459,26 @@ class CenterInspectorPanel(QWidget):
         self.reject_reason_lbl.setVisible(False)
         self.reject_reason_lbl.setWordWrap(True)
 
+        self.match_note_lbl = QLabel("")
+        self.match_note_lbl.setStyleSheet(
+            f"background-color: {PALETTE['accept_bg']}; color: #bbf7d0; "
+            f"border: 1px solid {PALETTE['accept']}; border-radius: 4px; "
+            "padding: 3px 8px; font-size: 8.5pt; font-weight: 600;"
+        )
+        self.match_note_lbl.setVisible(False)
+        self.match_note_lbl.setWordWrap(True)
+
         grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(5)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(4)
+
+        cutoff_spec: dict[str, tuple[str, str, str]] = {
+            "stars": ("min_star_count", "≥", "Use this frame's Star Count as Min Star Count cutoff"),
+            "median": ("max_median_adu", "≤", "Use this frame's Median ADU as Max Median / BG cutoff"),
+            "fwhm_hfr": ("max_fwhm_px", "≤", "Use this frame's FWHM / HFR as Max FWHM cutoff"),
+            "eccentricity": ("max_eccentricity", "≤", "Use this frame's Eccentricity as Max Eccentricity cutoff"),
+            "faint_cloud": ("max_faint_cloud", "≤", "Use this frame's Faint-Cloud Score as Max Faint-Cloud cutoff"),
+        }
 
         fields = [
             ("target", "Target"),
@@ -437,12 +503,42 @@ class CenterInspectorPanel(QWidget):
             cap_lbl.setProperty("role", "muted")
             val_lbl = QLabel("—")
             val_lbl.setProperty("role", "mono")
-            grid.addWidget(cap_lbl, row, col)
+
+            if key in cutoff_spec:
+                metric_key, symbol, tip = cutoff_spec[key]
+                cap_row = QHBoxLayout()
+                cap_row.setContentsMargins(0, 0, 0, 0)
+                cap_row.setSpacing(3)
+                cap_row.addWidget(cap_lbl)
+                btn = QToolButton()
+                btn.setText(symbol)
+                btn.setFixedSize(16, 16)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setToolTip(tip)
+                btn.setStyleSheet(
+                    f"QToolButton {{ background-color: {PALETTE['bg_input']}; color: {PALETTE['accent']}; "
+                    f"border: 1px solid {PALETTE['border_strong']}; border-radius: 3px; "
+                    "font-size: 7.5pt; font-weight: 700; padding: 0px; }"
+                    f"QToolButton:hover {{ border-color: {PALETTE['accent']}; background-color: {PALETTE['bg_hover']}; }}"
+                    f"QToolButton:disabled {{ color: {PALETTE['text_muted']}; border-color: {PALETTE['border']}; }}"
+                )
+                btn.setEnabled(False)
+                btn.clicked.connect(
+                    lambda _checked=False, mk=metric_key: self.request_cutoff_from_current_frame(mk)
+                )
+                self._cutoff_buttons[metric_key] = btn
+                cap_row.addWidget(btn)
+                cap_row.addStretch(1)
+                grid.addLayout(cap_row, row, col)
+            else:
+                grid.addWidget(cap_lbl, row, col)
+
             grid.addWidget(val_lbl, row + 1, col)
             self._metric_labels[key] = val_lbl
 
         layout.addLayout(header)
         layout.addWidget(self.reject_reason_lbl)
+        layout.addWidget(self.match_note_lbl)
         layout.addLayout(grid)
         return card
 
@@ -566,28 +662,120 @@ class CenterInspectorPanel(QWidget):
         """Update the scatter plot with all frames in the current session."""
         self.scatter_plot.set_frames(frames)
 
+    def _current_frame_metric_values(self) -> dict[str, float]:
+        """Extract available cutoff metric values from the currently inspected frame."""
+        frame = self._current_frame
+        if frame is None:
+            return {}
+        values: dict[str, float] = {}
+        if frame.star_count is not None:
+            values["min_star_count"] = float(frame.star_count)
+        if frame.median_adu is not None:
+            values["max_median_adu"] = float(frame.median_adu)
+        fwhm_or_hfr = frame.fwhm_px if frame.fwhm_px is not None else frame.hfr_px
+        if fwhm_or_hfr is not None:
+            values["max_fwhm_px"] = float(fwhm_or_hfr)
+        if frame.eccentricity is not None:
+            values["max_eccentricity"] = float(frame.eccentricity)
+        if frame.faint_cloud_score is not None:
+            values["max_faint_cloud"] = float(frame.faint_cloud_score)
+        return values
+
+    def request_cutoff_from_current_frame(self, metric_key: str) -> bool:
+        """Emit a cutoff override using the currently selected frame's metric(s)."""
+        values = self._current_frame_metric_values()
+        if not values:
+            return False
+        if metric_key == "all":
+            self.cutoff_from_frame_requested.emit("all", values)
+            return True
+        if metric_key not in values:
+            return False
+        self.cutoff_from_frame_requested.emit(metric_key, values[metric_key])
+        return True
+
+    def _populate_cutoff_menu(self) -> None:
+        self.use_cutoff_menu.clear()
+        values = self._current_frame_metric_values()
+        if not values:
+            empty_act = self.use_cutoff_menu.addAction("No analyzed metrics on selected frame")
+            empty_act.setEnabled(False)
+            return
+
+        labels = [
+            ("min_star_count", "Use as Min Star Count", "{:.0f}"),
+            ("max_median_adu", "Use as Max Median / BG", "{:.0f} ADU"),
+            ("max_fwhm_px", "Use as Max FWHM / HFR", "{:.2f} px"),
+            ("max_eccentricity", "Use as Max Eccentricity", "{:.2f}"),
+            ("max_faint_cloud", "Use as Max Faint-Cloud Score", "{:.2f}"),
+        ]
+        for key, text, fmt in labels:
+            if key in values:
+                act = self.use_cutoff_menu.addAction(f"{text} ({fmt.format(values[key])})")
+                act.triggered.connect(
+                    lambda _checked=False, mk=key: self.request_cutoff_from_current_frame(mk)
+                )
+        self.use_cutoff_menu.addSeparator()
+        all_act = self.use_cutoff_menu.addAction("Apply All Metrics from This Frame")
+        all_act.triggered.connect(lambda: self.request_cutoff_from_current_frame("all"))
+
+    def set_fallback_pixel_scale(self, scale_arcsec: float | None) -> None:
+        """Set fallback image scale (arcsec/px) from active Equipment Profile for frames lacking XPIXSZ/FOCALLEN."""
+        self._fallback_pixel_scale_arcsec = scale_arcsec
+        if self._current_frame is not None:
+            self.display_frame(self._current_frame)
+
+    def set_filter_exposure_groups(self, group_labels: list[str]) -> None:
+        """Show a concise group indicator pill when multiple Filter + Exposure groups are loaded."""
+        if len(group_labels) >= 2:
+            self.group_badge.setText(f"{len(group_labels)} groups: {', '.join(group_labels)}")
+            self.group_badge.setVisible(True)
+        else:
+            self.group_badge.setText("")
+            self.group_badge.setVisible(False)
+
     def display_frame(self, frame: FrameRecord | None) -> None:
         """Synchronize preview header, metrics readout, and scatter highlight for ``frame``."""
         if frame is None:
             self._current_frame_id = None
+            self._current_frame = None
             self.frame_title_lbl.setText("No FITS frame selected")
             self._style_status_badge("PENDING")
+            self.elongated_badge.setVisible(False)
             self.reject_reason_lbl.setVisible(False)
+            self.match_note_lbl.setVisible(False)
+            self.use_cutoff_btn.setEnabled(False)
+            for btn in self._cutoff_buttons.values():
+                btn.setEnabled(False)
             for label in self._metric_labels.values():
                 label.setText("—")
+                label.setStyleSheet("")
             self.preview_view.set_image(None)
             self.scatter_plot.highlight_frame(None)
             return
 
         self._current_frame_id = frame.id
+        self._current_frame = frame
         self.frame_title_lbl.setText(frame.file_name or "Unnamed FITS")
         self._style_status_badge(frame.status)
+        self.elongated_badge.setVisible(bool(frame.is_elongated))
+
+        avail_metrics = self._current_frame_metric_values()
+        self.use_cutoff_btn.setEnabled(bool(avail_metrics))
+        for mk, btn in self._cutoff_buttons.items():
+            btn.setEnabled(mk in avail_metrics)
 
         if frame.status == "REJECTED" and frame.reject_reasons:
             self.reject_reason_lbl.setText("Flags: " + " · ".join(frame.reject_reasons))
             self.reject_reason_lbl.setVisible(True)
+            self.match_note_lbl.setVisible(False)
+        elif frame.status == "ACCEPTED" and frame.match_note:
+            self.reject_reason_lbl.setVisible(False)
+            self.match_note_lbl.setText(frame.match_note)
+            self.match_note_lbl.setVisible(True)
         else:
             self.reject_reason_lbl.setVisible(False)
+            self.match_note_lbl.setVisible(False)
 
         self._metric_labels["target"].setText(frame.target_name or "—")
         self._metric_labels["filter"].setText(frame.filter_name or "—")
@@ -615,10 +803,28 @@ class CenterInspectorPanel(QWidget):
         )
         fwhm_txt = f"{frame.fwhm_px:.2f}" if frame.fwhm_px is not None else "—"
         hfr_txt = f"{frame.hfr_px:.2f}" if frame.hfr_px is not None else "—"
-        self._metric_labels["fwhm_hfr"].setText(f"{fwhm_txt} / {hfr_txt}")
-        self._metric_labels["eccentricity"].setText(
-            f"{frame.eccentricity:.2f}" if frame.eccentricity is not None else "—"
-        )
+        scale = frame.pixel_scale_arcsec or self._fallback_pixel_scale_arcsec
+        fwhm_lbl = self._metric_labels["fwhm_hfr"]
+        if scale is not None and frame.fwhm_px is not None:
+            fwhm_arcsec = frame.fwhm_px * scale
+            fwhm_lbl.setText(f'{fwhm_txt} / {hfr_txt} ({fwhm_arcsec:.1f}")')
+            hfr_tip = (
+                f' · HFR: {frame.hfr_px * scale:.2f}" ({frame.hfr_px:.2f} px)'
+                if frame.hfr_px is not None
+                else ""
+            )
+            fwhm_lbl.setToolTip(
+                f'Image Scale: {scale:.2f}"/px · FWHM: {fwhm_arcsec:.2f}" ({frame.fwhm_px:.2f} px){hfr_tip}'
+            )
+        else:
+            fwhm_lbl.setText(f"{fwhm_txt} / {hfr_txt}")
+            fwhm_lbl.setToolTip("")
+        ecc_lbl = self._metric_labels["eccentricity"]
+        ecc_lbl.setText(f"{frame.eccentricity:.2f}" if frame.eccentricity is not None else "—")
+        if frame.is_elongated:
+            ecc_lbl.setStyleSheet(f"color: {PALETTE['warn']}; font-weight: 700;")
+        else:
+            ecc_lbl.setStyleSheet("")
         self._metric_labels["faint_cloud"].setText(
             f"{frame.faint_cloud_score:.2f}" if frame.faint_cloud_score is not None else "—"
         )

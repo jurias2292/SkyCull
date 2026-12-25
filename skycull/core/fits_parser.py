@@ -45,6 +45,12 @@ class ParsedFitsHeader:
     sitelong: float | None
     width: int | None
     height: int | None
+    pixel_scale_arcsec: float | None = None
+    camera_name: str = ""
+    focal_length_mm: float | None = None
+    rotator_deg: float | None = None
+    focus_pos: int | None = None
+    binning: int | None = None
 
 
 def is_fits_file(path: Path) -> bool:
@@ -291,6 +297,26 @@ def _select_image_hdu(hdul: fits.HDUList) -> fits.hdu.base.ExtensionHDU | fits.P
     return hdul[0]
 
 
+def compute_pixel_scale_arcsec(
+    pixel_size_um: float | None,
+    focal_length_mm: float | None,
+) -> float | None:
+    """Compute image scale in arcsec/pixel (``206.265 * pixel_um / focal_mm``) when valid."""
+    if pixel_size_um is None or focal_length_mm is None:
+        return None
+    try:
+        px = float(pixel_size_um)
+        fl = float(focal_length_mm)
+    except (TypeError, ValueError):
+        return None
+    if not (np.isfinite(px) and np.isfinite(fl)) or px <= 0.0 or fl <= 0.0:
+        return None
+    scale = 206.265 * px / fl
+    if 0.02 <= scale <= 120.0:
+        return round(scale, 3)
+    return None
+
+
 def _unquote_xisf_keyword(raw_value: str) -> str:
     val = raw_value.strip()
     if len(val) >= 2 and val.startswith("'") and val.endswith("'"):
@@ -340,8 +366,17 @@ def _load_xisf_frame(
             except ValueError:
                 pass
 
+    def _xint(keys: Sequence[str]) -> int | None:
+        val = _xflt(keys)
+        return int(round(val)) if val is not None else None
+
     date_obs = _xstr(("DATE-OBS", "DATE-LOC", "DATE"))
     sitelong = _xflt(("SITELONG", "LONG-OBS"))
+    focal_length_mm = _xflt(("FOCALLEN", "FOCALLENGTH"))
+    pixel_scale_arcsec = compute_pixel_scale_arcsec(
+        _xflt(("XPIXSZ", "PIXSIZE1", "PIXELSIZE")),
+        focal_length_mm,
+    )
     obs_night = compute_observation_night(
         date_obs, sitelong=sitelong, fallback_mtime=mtime, file_name=path.name
     )
@@ -364,6 +399,12 @@ def _load_xisf_frame(
         sitelong=sitelong,
         width=width,
         height=height,
+        pixel_scale_arcsec=pixel_scale_arcsec,
+        camera_name=_xstr(("INSTRUME", "CAMERA")),
+        focal_length_mm=focal_length_mm,
+        rotator_deg=_xflt(("ROTATOR", "ROTATANG", "CAMANGLE")),
+        focus_pos=_xint(("FOCUSPOS", "FOCPOS")),
+        binning=_xint(("XBINNING", "CCDXBIN")),
     )
     return parsed, raw_data
 
@@ -411,6 +452,11 @@ def load_fits_frame(
 
         date_obs = _str(("DATE-OBS", "DATE-LOC", "DATE"))
         sitelong = _flt(("SITELONG", "LONG-OBS"))
+        focal_length_mm = _flt(("FOCALLEN", "FOCALLENGTH"))
+        pixel_scale_arcsec = compute_pixel_scale_arcsec(
+            _flt(("XPIXSZ", "PIXSIZE1", "PIXELSIZE")),
+            focal_length_mm,
+        )
         obs_night = compute_observation_night(
             date_obs, sitelong=sitelong, fallback_mtime=mtime, file_name=path.name
         )
@@ -433,6 +479,12 @@ def load_fits_frame(
             sitelong=sitelong,
             width=width,
             height=height,
+            pixel_scale_arcsec=pixel_scale_arcsec,
+            camera_name=_str(("INSTRUME", "CAMERA")),
+            focal_length_mm=focal_length_mm,
+            rotator_deg=_flt(("ROTATOR", "ROTATANG", "CAMANGLE")),
+            focus_pos=_int(("FOCUSPOS", "FOCPOS")),
+            binning=_int(("XBINNING", "CCDXBIN")),
         )
         return parsed, raw_data
 
@@ -494,7 +546,7 @@ def compute_stf_parameters(
     target_bg: float = 0.22,
     shadow_clip_sigma: float = 2.8,
 ) -> tuple[float, float, float]:
-    """Compute PixInsight-style STF ``(shadows, midtone, highlights)`` in [0..1] for normalized luminance."""
+    """Compute STF ``(shadows, midtone, highlights)`` in [0..1] for normalized luminance."""
     if norm_lum.size == 0:
         return 0.0, 0.5, 1.0
     med = float(np.median(norm_lum))

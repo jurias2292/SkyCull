@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 from skycull import APP_NAME, APP_VERSION
 from skycull.db.database import Database
+from skycull.ui.dialogs.about_dialog import AboutDialog, is_terms_acknowledged
 from skycull.ui.main_window import MainWindow
 from skycull.ui.theme import get_stylesheet
 from skycull.utils.logging_setup import configure_logging
@@ -146,6 +147,17 @@ def run(argv: list[str] | None = None) -> int:
         if app_icon.isNull():
             return 4
         return 0
+
+    if not is_terms_acknowledged(db):
+        disclaimer = AboutDialog(
+            paths=paths,
+            db=db,
+            require_acceptance=True,
+        )
+        if not app_icon.isNull():
+            disclaimer.setWindowIcon(app_icon)
+        if disclaimer.exec() != AboutDialog.DialogCode.Accepted:
+            return 0
 
     window.show()
     return app.exec()

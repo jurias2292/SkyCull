@@ -14,10 +14,11 @@
 
 SkyCull is distributed as a **portable Windows application**—no installer, admin privileges, or Python environment required.
 
-1. Download **`SkyCull-v1.0.0-Windows.zip`** from the [GitHub Releases](../../releases) page.
+1. Download **`SkyCull-v1.1.0-Windows.zip`** from the [Latest GitHub Release (v1.1.0)](https://github.com/jurias2292/SkyCull/releases/latest) (direct download: [`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip)).
 2. Extract the ZIP archive into any folder you choose (for example, `SkyCull\`).
 3. Double-click **`SkyCull.exe`** to launch.
 4. **Windows SmartScreen prompt:** Because this portable release is unsigned, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **`More info`** → **`Run anyway`** to start SkyCull.
+5. On first launch, review and accept the one-time **File Safety & Backup Disclaimer** to continue (it will not appear again once accepted, and your acceptance date stays visible under `Help → About`).
 
 ### Portable `./data/` Storage
 - SkyCull stores all runtime data inside a local **`./data/`** folder created automatically next to `SkyCull.exe`:
@@ -34,17 +35,18 @@ SkyCull is distributed as a **portable Windows application**—no installer, adm
 ## Key Features
 
 - **Automated FITS & XISF Quality Triage (`astropy` + `sep`)**
-  - Detects star count, background median & RMS, FWHM/HFR, eccentricity, adaptive per-target faint-cloud score, and outer-border obstruction/gradient anomalies (such as roof beams or trees) while remaining safe for bright nebulae and dithering.
-  - Supports **Auto (MAD/IQR)** and **Manual** thresholds with built-in target-based presets (*Best Frames (Strict)*, *Bright Nebula / High Contrast*, *Galaxies (Core & Star-Shape Safe)*, *Broadband*, *Narrowband*) and custom JSON presets.
+  - Detects star count, background median & RMS, FWHM/HFR (displayed in both pixels and arcseconds when `XPIXSZ` + `FOCALLEN` or Equipment Profile scale is available), eccentricity, adaptive per-target faint-cloud score, and outer-border obstruction/gradient anomalies (such as roof beams or trees) while remaining safe for bright nebulae, dithering, wide-field OSC, and high-megapixel full-frame sensors.
+  - Supports **per-`(Filter, Exposure)` Auto (MAD/IQR)** culling with configurable **Sigma / Sensitivity** (`Strict 1.5σ`, `Balanced 2.5σ`, `Lenient 3.5σ`, or custom), optional **chronological rolling-median sky-brightness drift compensation**, **Use Selected Frame as Cutoff** reference buttons, built-in target-based presets (*Best Frames (Strict)*, *Bright Nebula / High Contrast*, *Galaxies (Core & Star-Shape Safe)*, *Broadband*, *Narrowband*), and custom JSON presets.
 - **Interactive Dark-Mode Inspector (`PySide6` + `pyqtgraph`)**
-  - Pan/zoom preview canvas with tri-state stretching: **Auto-Stretch (STF)** on, **Raw Linear (unstretched)** off, and live **Manual `Shadows / Midtones / Highlights`** sliders.
-  - Clickable **Median vs. Star Count** scatter plot and mouse-wheel-scrollable bottom filmstrip synchronized across every view.
-- **Flexible 4-Row Intake & Multi-Night Sessions**
+  - Screen-resolution-adaptive initial window and pane layout (freely resizable) with pan/zoom preview canvas and tri-state stretching: **Auto-Stretch (STF)** on, **Raw Linear (unstretched)** off, and live **Manual `Shadows / Midtones / Highlights`** sliders.
+  - Subtle **`Elongated`** warning badges on both the live readout and filmstrip thumbnails for wind-gust or guiding spikes, plus a clickable **Median vs. Star Count** scatter plot and mouse-wheel-scrollable bottom filmstrip synchronized across every view.
+- **Flexible 4-Row Intake, Smart Flat Matching & Multi-Night Sessions**
   - Independent Origin selectors for **Lights**, **Flats**, **Darks**, and **Bias**—each supporting both **Browse Folder...** and multi-select **Browse Files...** (`.fit`, `.fits`, `.fts`, `.xisf`).
+  - **Smart Flat Matcher (`Auto-match Flats to loaded Lights`)**: scans a shared Flats folder (such as an ASIAIR MasterFlat archive) and automatically matches the right flats to your Lights using embedded FITS/XISF headers (`INSTRUME`, dimensions/binning, `FOCALLEN`, `FILTER`, `DATE-OBS` closest night, and `ROTATOR` angle)—unaffected by Windows Explorer copy dates.
   - **Append to current session** mode with automatic file-path deduplication, **Saved Sessions** reloader (with date + time timestamps), and a dedicated **Session Goals & Progress** horizontal bar chart per filter.
 - **Non-Destructive Export, `{telescope}` Renaming & XISF 1.0 Conversion**
   - Defaults to **Copy** mode with live `Source → Destination` dry-run previews and collision safety (never deletes or overwrites raw originals; **Move** requires explicit confirmation).
-  - Auto-sorts exports into `Destination/{Lights,Flats,Darks,Bias}/`, supports `{telescope}` filename tokens (from the active Equipment Profile or `TELESCOP` header), and includes an optional pure-Python **XISF 1.0** converter for exported calibration frames.
+  - Automatically organizes exports inside **`Destination/SkyCull/{Lights,Flats,Darks,Bias}/`**, includes a one-click **`Open Destination Folder`** button once export finishes, supports `{telescope}` filename tokens (from the active Equipment Profile or `TELESCOP` header), and includes an optional pure-Python **XISF 1.0** converter for exported calibration frames.
   - One-click **Export CSV** and unified **Copy Summary** for AstroBin or social media posts.
 
 ---

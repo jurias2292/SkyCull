@@ -52,6 +52,12 @@ if ($extraDllDirs.Count -gt 0) {
     $env:PATH = (($extraDllDirs -join ";") + ";" + $env:PATH)
 }
 
+# Refuse to start a rebuild if SkyCull.exe is currently running (prevents Windows file locks on dist\SkyCull)
+$runningProc = Get-Process -Name "SkyCull" -ErrorAction SilentlyContinue
+if ($runningProc) {
+    throw "SkyCull.exe is currently running (PID $($runningProc.Id -join ', ')). Please close SkyCull before rebuilding."
+}
+
 # Preserve existing user data (profiles, presets, skycull.db, session goals, cache, logs) across rebuilds!
 $distDir = Join-Path $RepoRoot "dist\SkyCull"
 $distDataDir = Join-Path $distDir "data"
@@ -84,11 +90,9 @@ try {
 }
 finally {
     if ($hasBackup) {
-        if (-not (Test-Path $distDir)) {
-            New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-        }
+        New-Item -ItemType Directory -Path $distDataDir -Force | Out-Null
         Write-Host "Restoring preserved user data -> $distDataDir" -ForegroundColor Green
-        Copy-Item -Path $backupDataDir -Destination $distDataDir -Recurse -Force
+        Copy-Item -Path (Join-Path $backupDataDir "*") -Destination $distDataDir -Recurse -Force
         if ($buildSucceeded -and (Test-Path $distDataDir)) {
             Remove-Item -Path $backupRoot -Recurse -Force -ErrorAction SilentlyContinue
         }

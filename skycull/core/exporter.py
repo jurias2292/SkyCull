@@ -336,6 +336,7 @@ def plan_calibration_organization(
     convert_to_xisf: bool = False,
     telescope_name: str = "",
     include_telescope_in_name: bool = False,
+    exclude_rejected: bool = True,
 ) -> list[PlannedTransfer]:
     """Build a collision-safe dry-run preview mapping for FLAT, DARK, and BIAS frames.
 
@@ -344,11 +345,16 @@ def plan_calibration_organization(
     original source files untouched. Existing ``.xisf`` calibration frames are copied/moved
     directly without re-conversion. When ``include_telescope_in_name=True``, the sanitized
     telescope name (Equipment Profile or FITS/XISF ``TELESCOP`` header) is prepended to the
-    destination filename.
+    destination filename. When ``exclude_rejected=True`` (default), calibration frames
+    marked ``REJECTED`` (e.g. unmatched flats from Smart Flat Matching) are excluded.
     """
     allowed = {t.upper() for t in frame_types}
     cal_frames = [
-        f for f in frames if f.frame_type.upper() in allowed and f.file_path
+        f
+        for f in frames
+        if f.frame_type.upper() in allowed
+        and f.file_path
+        and (not exclude_rejected or f.status.upper() != "REJECTED")
     ]
     if not cal_frames:
         return []
@@ -524,6 +530,7 @@ def organize_calibration_frames(
     convert_to_xisf: bool = False,
     telescope_name: str = "",
     include_telescope_in_name: bool = False,
+    exclude_rejected: bool = True,
 ) -> ExecutionResult:
     """Plan and execute Calibration frame (FLAT/DARK/BIAS) organization with graceful zero-frame no-op."""
     plan = plan_calibration_organization(
@@ -534,6 +541,7 @@ def organize_calibration_frames(
         convert_to_xisf=convert_to_xisf,
         telescope_name=telescope_name,
         include_telescope_in_name=include_telescope_in_name,
+        exclude_rejected=exclude_rejected,
     )
     if not plan:
         return ExecutionResult(

@@ -250,3 +250,264 @@ def test_flat_frame_is_never_culled_for_zero_stars(tmp_path: Path) -> None:
 
     evaluate_thresholds([record], ThresholdConfig(auto_mode=False, min_star_count=100))
     assert record.status == "ACCEPTED"
+
+
+def test_per_group_filter_exposure_auto_and_scoped_manual_thresholds() -> None:
+    """Verify (FILTER, round(EXPTIME)) independent Auto thresholds and group-scoped Manual overrides."""
+    from skycull.core.models import FrameRecord
+
+    frames: list[FrameRecord] = []
+    # Group 1: L 30s (exposures 29.8..30.2 round to 30s) -> high stars (~900), brighter sky (~3200)
+    for i, exp in enumerate((29.9, 30.0, 30.1, 30.0, 29.8), start=1):
+        frames.append(
+            FrameRecord(
+                id=i,
+                file_name=f"L_30s_{i:02d}.fit",
+                target_name="NGC 6992",
+                filter_name="L",
+                exposure_s=exp,
+                star_count=900 + i * 5,
+                median_adu=3200.0 + i * 10.0,
+                bg_rms=45.0,
+                fwhm_px=3.1,
+                eccentricity=0.38,
+                date_obs=f"2026-12-24T21:0{i}:00",
+            )
+        )
+    # 1 bad L 30s outlier (cloudy)
+    frames.append(
+        FrameRecord(
+            id=6,
+            file_name="L_30s_bad.fit",
+            target_name="NGC 6992",
+            filter_name="L",
+            exposure_s=30.0,
+            star_count=140,
+            median_adu=6200.0,
+            bg_rms=130.0,
+            fwhm_px=5.8,
+            eccentricity=0.45,
+            date_obs="2026-12-24T21:06:00",
+        )
+    )
+
+    # Group 2: Ha 180s (exposures 179.9..180.2 round to 180s) -> fewer stars (~180), darker sky (~900)
+    for i, exp in enumerate((179.9, 180.0, 180.2, 180.0, 179.8), start=1):
+        frames.append(
+            FrameRecord(
+                id=10 + i,
+                file_name=f"Ha_180s_{i:02d}.fit",
+                target_name="NGC 6992",
+                filter_name="Ha",
+                exposure_s=exp,
+                star_count=180 + i * 2,
+                median_adu=900.0 + i * 8.0,
+                bg_rms=18.0,
+                fwhm_px=3.2,
+                eccentricity=0.40,
+                date_obs=f"2026-12-24T22:0{i}:00",
+            )
+        )
+    # 1 bad Ha 180s outlier (low stars + high median)
+    frames.append(
+        FrameRecord(
+            id=16,
+            file_name="Ha_180s_bad.fit",
+            target_name="NGC 6992",
+            filter_name="Ha",
+            exposure_s=180.0,
+            star_count=40,
+            median_adu=2400.0,
+            bg_rms=70.0,
+            fwhm_px=5.5,
+            eccentricity=0.44,
+            date_obs="2026-12-24T22:06:00",
+        )
+    )
+
+    compute_relative_cloud_scores(frames)
+    eff = evaluate_thresholds(frames, ThresholdConfig(auto_mode=True, sigma_multiplier=2.5))
+
+    assert set(eff.group_thresholds.keys()) == {"L 30s", "Ha 180s"}
+    l_eff = eff.group_thresholds["L 30s"]
+    ha_eff = eff.group_thresholds["Ha 180s"]
+    assert l_eff.min_star_count > ha_eff.min_star_count
+    assert l_eff.max_median_adu > ha_eff.max_median_adu
+
+    by_name = {f.file_name: f for f in frames}
+    for i in range(1, 6):
+        assert by_name[f"L_30s_{i:02d}.fit"].status == "ACCEPTED"
+        assert by_name[f"Ha_180s_{i:02d}.fit"].status == "ACCEPTED"
+    assert by_name["L_30s_bad.fit"].status == "REJECTED"
+    assert by_name["Ha_180s_bad.fit"].status == "REJECTED"
+
+    # Manual override scoped ONLY to Ha 180s leaves L 30s statuses untouched
+    scoped_manual = ThresholdConfig(
+        auto_mode=False,
+        min_star_count=500,  # would reject all Ha 180s, not L 30s
+        max_median_adu=10000.0,
+        max_fwhm_px=10.0,
+        max_eccentricity=0.95,
+        max_faint_cloud=10.0,
+        target_group_key="Ha 180s",
+    )
+    evaluate_thresholds(frames, scoped_manual)
+    assert all(by_name[f"Ha_180s_{i:02d}.fit"].status == "REJECTED" for i in range(1, 6))
+    # L_30s_bad remained REJECTED because manual scope only touched Ha 180s
+    assert by_name["L_30s_bad.fit"].status == "REJECTED"
+    assert by_name["L_30s_01.fit"].status == "ACCEPTED"
+
+
+def test_sigma_multiplier_scales_cutoffs_monotonically() -> None:
+    """Verify Strict (1.5σ) < Balanced (2.5σ) < Lenient (3.5σ) scaling on MAD/IQR thresholds."""
+    from skycull.core.analyzer import compute_auto_thresholds
+    from skycull.core.models import FrameRecord
+
+    frames = [
+        FrameRecord(
+            id=i,
+            file_name=f"frame_{i:02d}.fit",
+            target_name="M31",
+            filter_name="L",
+            exposure_s=60.0,
+            star_count=600 + (i % 5) * 15,
+            median_adu=2000.0 + (i % 5) * 60.0,
+            bg_rms=30.0 + (i % 4) * 2.0,
+            fwhm_px=3.0 + (i % 5) * 0.12,
+            eccentricity=0.36 + (i % 5) * 0.03,
+            faint_cloud_score=0.10 + (i % 5) * 0.08,
+        )
+        for i in range(1, 13)
+    ]
+
+    strict = compute_auto_thresholds(frames, ThresholdConfig(auto_mode=True, sigma_multiplier=1.5))
+    balanced = compute_auto_thresholds(frames, ThresholdConfig(auto_mode=True, sigma_multiplier=2.5))
+    lenient = compute_auto_thresholds(frames, ThresholdConfig(auto_mode=True, sigma_multiplier=3.5))
+
+    assert strict.min_star_count >= balanced.min_star_count >= lenient.min_star_count
+    assert strict.max_median_adu <= balanced.max_median_adu <= lenient.max_median_adu
+    assert strict.max_fwhm_px <= balanced.max_fwhm_px <= lenient.max_fwhm_px
+    assert strict.max_eccentricity <= balanced.max_eccentricity <= lenient.max_eccentricity
+    assert strict.max_faint_cloud <= balanced.max_faint_cloud <= lenient.max_faint_cloud
+    # Strictly different values between Strict and Lenient
+    assert strict.max_median_adu < lenient.max_median_adu
+    assert strict.max_fwhm_px < lenient.max_fwhm_px
+    assert strict.max_faint_cloud < lenient.max_faint_cloud
+
+
+def test_elongation_flag_catches_threshold_and_group_spike() -> None:
+    """Verify Elongated badge flag triggers on tracking/wind eccentricity spikes even with sharp FWHM."""
+    from skycull.core.models import FrameRecord
+
+    frames = [
+        FrameRecord(
+            id=i,
+            file_name=f"round_{i:02d}.fit",
+            target_name="M51",
+            filter_name="L",
+            exposure_s=120.0,
+            star_count=450,
+            median_adu=1800.0,
+            bg_rms=24.0,
+            fwhm_px=3.0,
+            eccentricity=0.35 + (i % 3) * 0.02,
+        )
+        for i in range(1, 9)
+    ]
+    wind_gust = FrameRecord(
+        id=9,
+        file_name="wind_gust.fit",
+        target_name="M51",
+        filter_name="L",
+        exposure_s=120.0,
+        star_count=440,
+        median_adu=1810.0,
+        bg_rms=24.5,
+        fwhm_px=3.15,  # FWHM still looks acceptable
+        eccentricity=0.69,  # sharp eccentricity spike from wind gust
+    )
+    frames.append(wind_gust)
+
+    compute_relative_cloud_scores(frames)
+    evaluate_thresholds(frames, ThresholdConfig(auto_mode=True, sigma_multiplier=2.5))
+
+    assert all(f.is_elongated is False for f in frames[:-1])
+    assert wind_gust.is_elongated is True
+    assert wind_gust.status == "REJECTED"
+
+
+def test_rolling_median_drift_compensation_tolerates_gradual_drift_and_rejects_cloud_spike() -> None:
+    """Gradual horizon brightness drift passes with rolling median while a sudden cloud spike is rejected."""
+    from skycull.core.models import FrameRecord
+
+    # 15 chronological frames with smooth linear sky-brightness drift (2200 -> 4300 ADU)
+    frames: list[FrameRecord] = []
+    for idx in range(15):
+        hour = 21 + (idx * 10) // 60
+        minute = (idx * 10) % 60
+        drift_med = 2200.0 + idx * 150.0  # smooth +150 ADU per 10 min as target sets
+        drift_rms = 28.0 + idx * 1.2
+        is_cloud_spike = idx == 7
+        frames.append(
+            FrameRecord(
+                id=idx + 1,
+                file_name=f"drift_{idx:02d}.fit",
+                target_name="M33",
+                filter_name="LP",
+                exposure_s=60.0,
+                star_count=480 if is_cloud_spike else 800,
+                median_adu=(drift_med + 1600.0) if is_cloud_spike else drift_med,
+                bg_rms=(drift_rms + 35.0) if is_cloud_spike else drift_rms,
+                fwhm_px=3.2,
+                eccentricity=0.38,
+                date_obs=f"2026-12-24T{hour:02d}:{minute:02d}:00",
+            )
+        )
+
+    # Without drift compensation: late high-drift clear frames get falsely rejected
+    compute_relative_cloud_scores(frames, drift_compensation=False)
+    evaluate_thresholds(frames, ThresholdConfig(auto_mode=True, drift_compensation=False))
+    assert frames[-1].status == "REJECTED"
+
+    # With rolling-median drift compensation: all 14 clear drifting frames PASS, only cloud spike REJECTED
+    for f in frames:
+        f.status_locked = False
+    compute_relative_cloud_scores(frames, drift_compensation=True, drift_window=9)
+    evaluate_thresholds(
+        frames,
+        ThresholdConfig(auto_mode=True, drift_compensation=True, drift_window=9),
+    )
+
+    for idx, frame in enumerate(frames):
+        if idx == 7:
+            assert frame.status == "REJECTED", "Sudden cloud spike should be rejected"
+        else:
+            assert frame.status == "ACCEPTED", (
+                f"Clear drifting frame #{idx} ({frame.median_adu} ADU) falsely rejected: {frame.reject_reasons}"
+            )
+
+
+def test_undersampled_widefield_bayer_and_oversampled_mono_sensors() -> None:
+    """Verify star detection works cleanly on both undersampled wide-field Bayer and oversampled mono frames."""
+    from skycull.core.analyzer import analyze_image_array
+
+    rng = np.random.default_rng(99)
+
+    # 1. Undersampled wide-field OSC/Bayer (e.g. 3.76 um on 135 mm lens, pinpoint stars ~1.5-2.0 px FWHM)
+    wide_bayer = rng.normal(1200.0, 18.0, size=(256, 256)).astype(np.float32)
+    yy, xx = np.mgrid[0:256, 0:256]
+    for cy in range(28, 230, 32):
+        for cx in range(28, 230, 32):
+            wide_bayer += 4500.0 * np.exp(-0.5 * ((xx - cx) ** 2 + (yy - cy) ** 2) / (1.05 ** 2))
+    wide_metrics = analyze_image_array(wide_bayer, bayer_pattern="RGGB")
+    assert wide_metrics.star_count >= 35
+    assert wide_metrics.fwhm_px is not None and wide_metrics.fwhm_px > 1.0
+
+    # 2. Oversampled long-focal-length mono (e.g. 3.76 um on 2000 mm SCT, larger 7-8 px FWHM stars)
+    over_mono = rng.normal(900.0, 15.0, size=(256, 256)).astype(np.float32)
+    for cy in range(36, 225, 48):
+        for cx in range(36, 225, 48):
+            over_mono += 3500.0 * np.exp(-0.5 * ((xx - cx) ** 2 + (yy - cy) ** 2) / (3.1 ** 2))
+    over_metrics = analyze_image_array(over_mono, bayer_pattern=None)
+    assert over_metrics.star_count >= 12
+    assert over_metrics.fwhm_px is not None and 5.5 <= over_metrics.fwhm_px <= 9.5

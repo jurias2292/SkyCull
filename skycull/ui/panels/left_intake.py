@@ -42,9 +42,23 @@ FITS_FILE_DIALOG_FILTER = (
 THRESHOLD_HELP_TEXT: dict[str, tuple[str, str]] = {
     "auto": (
         "Auto Thresholds (MAD / IQR)",
-        "Automatically detects outlier frames separately for each target, filter, and exposure "
-        "time using robust median/IQR statistics—plus edge obstruction checks for roof beams "
+        "Automatically detects outlier frames separately for each (Filter, Exposure) group "
+        "using robust median/MAD/IQR statistics—plus edge obstruction checks for roof beams "
         "or trees.\n\nUncheck to take full manual control with the sliders below.",
+    ),
+    "sigma": (
+        "Sigma / Sensitivity (MAD / IQR Multiplier)",
+        "Controls how tightly Auto mode rejects statistical outliers relative to each group's "
+        "median and robust spread (1.4826 × MAD, falling back to IQR).\n\n"
+        "Strict (1.5σ) keeps only your cleanest frames; Balanced (2.5σ) is the default; "
+        "Lenient (3.5σ) tolerates wider seeing/sky variation.",
+    ),
+    "drift": (
+        "Sky Brightness Drift Compensation (Rolling Median)",
+        "Compares each frame's Median / BG (ADU) against a local rolling median of ~9 neighboring "
+        "frames in chronological DATE-OBS order (within the same Filter + Exposure group).\n\n"
+        "Enable this when your target rises out of or sets into horizon light pollution so gradual "
+        "brightness drift isn't mistaken for clouds, while sudden passing clouds are still rejected.",
     ),
     "stars": (
         "Min Star Count",
@@ -99,6 +113,7 @@ class LeftIntakePanel(QWidget):
     scan_requested = Signal()
     reset_session_requested = Signal()
     cancel_requested = Signal()
+    auto_match_flats_toggled = Signal(bool)
     browse_sessions_requested = Signal()
     session_goals_requested = Signal()
 
@@ -113,7 +128,10 @@ class LeftIntakePanel(QWidget):
         self._preset_store = preset_store
         self._loading_profile = False
         self._loading_preset = False
+        self._syncing_sigma = False
         self._session_name_user_edited = False
+        self._last_effective: EffectiveThresholds | None = None
+        self._group_labels: list[str] = []
         self._selected_input_paths: list[str] = []
         self._calibration_edits: dict[str, QLineEdit] = {}
         self._calibration_selected_paths: dict[str, list[str]] = {
@@ -355,9 +373,20 @@ class LeftIntakePanel(QWidget):
         self.progress_container.setLayout(progress_row)
         self.progress_container.setVisible(False)
 
+        self.auto_match_flats_chk = QCheckBox("Auto-match Flats to loaded Lights")
+        self.auto_match_flats_chk.setChecked(False)
+        self.auto_match_flats_chk.setToolTip(
+            "When checked, automatically matches Flats from a shared folder against your loaded "
+            "Lights using embedded FITS/XISF metadata (camera, dimensions, focal length FOCALLEN, "
+            "filter, capture DATE-OBS closest night, and rotator angle)—ignoring Windows file dates "
+            "and rejecting flats from other scopes, filters, or older nights."
+        )
+        self.auto_match_flats_chk.toggled.connect(self.auto_match_flats_toggled.emit)
+
         layout.addLayout(lights_top)
         layout.addLayout(lights_btns)
         layout.addLayout(flats_row)
+        layout.addWidget(self.auto_match_flats_chk)
         layout.addLayout(darks_row)
         layout.addLayout(bias_row)
         layout.addLayout(action_row)
@@ -438,6 +467,64 @@ class LeftIntakePanel(QWidget):
         auto_row.addWidget(self.auto_threshold_chk, 1)
         auto_row.addWidget(self._make_help_button("auto"))
         layout.addLayout(auto_row)
+
+        # Sigma / Sensitivity multiplier (MAD/IQR relative sigma culling)
+        sigma_row = QHBoxLayout()
+        sigma_row.setSpacing(5)
+        sigma_lbl = QLabel("Sigma:")
+        self.sigma_combo = QComboBox()
+        self.sigma_combo.addItems(
+            ["Strict (1.5σ)", "Balanced (2.5σ)", "Lenient (3.5σ)", "Custom"]
+        )
+        self.sigma_combo.setCurrentIndex(1)
+        self.sigma_combo.currentIndexChanged.connect(self._on_sigma_combo_changed)
+        self.sigma_spin = QDoubleSpinBox()
+        self.sigma_spin.setRange(1.0, 5.0)
+        self.sigma_spin.setDecimals(1)
+        self.sigma_spin.setSingleStep(0.1)
+        self.sigma_spin.setSuffix("σ")
+        self.sigma_spin.setValue(2.5)
+        self.sigma_spin.setFixedWidth(64)
+        self.sigma_spin.valueChanged.connect(self._on_sigma_spin_changed)
+        sigma_row.addWidget(sigma_lbl)
+        sigma_row.addWidget(self.sigma_combo, 1)
+        sigma_row.addWidget(self.sigma_spin)
+        sigma_row.addWidget(self._make_help_button("sigma"))
+        layout.addLayout(sigma_row)
+
+        # Optional chronological rolling-median drift compensation
+        drift_row = QHBoxLayout()
+        drift_row.setSpacing(5)
+        self.drift_comp_chk = QCheckBox("Compensate for sky brightness drift (rolling median)")
+        self.drift_comp_chk.setChecked(False)
+        self.drift_comp_chk.toggled.connect(lambda _c: self._emit_thresholds())
+        drift_row.addWidget(self.drift_comp_chk, 1)
+        drift_row.addWidget(self._make_help_button("drift"))
+        layout.addLayout(drift_row)
+
+        # Multi-group (Filter + Exposure) summary & scope dropdown (shown when >= 2 groups exist)
+        self.group_scope_container = QWidget()
+        grp_layout = QVBoxLayout(self.group_scope_container)
+        grp_layout.setContentsMargins(0, 0, 0, 0)
+        grp_layout.setSpacing(4)
+        self.group_summary_lbl = QLabel("")
+        self.group_summary_lbl.setProperty("role", "sectionHeader")
+        self.group_summary_lbl.setWordWrap(True)
+        grp_row = QHBoxLayout()
+        grp_row.setSpacing(5)
+        grp_row.addWidget(QLabel("Group:"))
+        self.group_scope_combo = QComboBox()
+        self.group_scope_combo.addItem("All Groups")
+        self.group_scope_combo.currentIndexChanged.connect(self._on_group_scope_changed)
+        self.group_scope_combo.setToolTip(
+            "In Auto mode: inspect cutoffs for a specific Filter + Exposure group.\n"
+            "In Manual mode: apply slider overrides to All Groups or only the selected group."
+        )
+        grp_row.addWidget(self.group_scope_combo, 1)
+        grp_layout.addWidget(self.group_summary_lbl)
+        grp_layout.addLayout(grp_row)
+        self.group_scope_container.setVisible(False)
+        layout.addWidget(self.group_scope_container)
 
         self.effective_hint_lbl = QLabel("Auto cutoffs will compute once frames are analyzed.")
         self.effective_hint_lbl.setProperty("role", "muted")
@@ -605,14 +692,70 @@ class LeftIntakePanel(QWidget):
             suffix = f", {other} cal" if other else ""
             self.nights_list.addItem(f"{obs_night}  —  {lights} lights, {flats} flats{suffix}")
 
+    def set_filter_exposure_groups(self, group_labels: list[str]) -> None:
+        """Update the Filter + Exposure group indicator & scope selector (shown for >=2 groups)."""
+        self._group_labels = list(group_labels)
+        prev_selection = self.group_scope_combo.currentText()
+        self.group_scope_combo.blockSignals(True)
+        try:
+            self.group_scope_combo.clear()
+            self.group_scope_combo.addItem("All Groups")
+            for label in self._group_labels:
+                self.group_scope_combo.addItem(label)
+            idx = self.group_scope_combo.findText(prev_selection)
+            self.group_scope_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self.group_scope_combo.blockSignals(False)
+
+        if len(self._group_labels) >= 2:
+            self.group_summary_lbl.setText(
+                f"{len(self._group_labels)} groups: {', '.join(self._group_labels)}"
+            )
+            self.group_scope_container.setVisible(True)
+        else:
+            self.group_summary_lbl.setText("")
+            self.group_scope_container.setVisible(False)
+
+    def selected_group_scope(self) -> str:
+        """Return the selected Filter + Exposure group label, or ``''`` for All Groups."""
+        if not self.group_scope_container.isVisible() or self.group_scope_combo.currentIndex() <= 0:
+            return ""
+        return self.group_scope_combo.currentText().strip()
+
+    def _on_group_scope_changed(self, _index: int) -> None:
+        if self._last_effective is not None:
+            self._render_effective_hint(self._last_effective)
+        if not self.auto_threshold_chk.isChecked():
+            self._emit_thresholds()
+
+    def _render_effective_hint(self, effective: EffectiveThresholds) -> None:
+        selected_grp = self.selected_group_scope()
+        shown = effective
+        if effective.auto_mode and selected_grp and selected_grp in effective.group_thresholds:
+            shown = effective.group_thresholds[selected_grp]
+
+        if effective.auto_mode:
+            drift_tag = " · Rolling Drift" if effective.drift_compensation else ""
+            grp_tag = (
+                f" [{shown.group_label}]"
+                if shown.group_label and len(effective.group_thresholds) >= 2
+                else ""
+            )
+            prefix = f"Auto ({effective.sigma_multiplier:.1f}σ{drift_tag}){grp_tag}"
+        else:
+            grp_tag = f" [{selected_grp}]" if selected_grp else ""
+            prefix = f"Manual{grp_tag}"
+
+        self.effective_hint_lbl.setText(
+            f"{prefix}: Stars ≥ {shown.min_star_count} | "
+            f"Med ≤ {shown.max_median_adu:.0f} | FWHM ≤ {shown.max_fwhm_px:.2f}px | "
+            f"Ecc ≤ {shown.max_eccentricity:.2f} | Cloud ≤ {shown.max_faint_cloud:.2f}"
+        )
+
     def set_effective_thresholds_hint(self, effective: EffectiveThresholds) -> None:
         """Display the active (Auto or Manual) cutoffs clearly to the user."""
-        mode = "Auto" if effective.auto_mode else "Manual"
-        self.effective_hint_lbl.setText(
-            f"{mode} cutoffs: Stars ≥ {effective.min_star_count} | "
-            f"Med ≤ {effective.max_median_adu:.0f} | FWHM ≤ {effective.max_fwhm_px:.2f}px | "
-            f"Cloud ≤ {effective.max_faint_cloud:.2f}"
-        )
+        self._last_effective = effective
+        self._render_effective_hint(effective)
 
     def set_origin_folder(self, folder: str) -> None:
         cleaned = folder.strip()
@@ -749,10 +892,16 @@ class LeftIntakePanel(QWidget):
     def append_to_session_enabled(self) -> bool:
         return self.append_session_chk.isChecked()
 
+    def auto_match_flats_enabled(self) -> bool:
+        return self.auto_match_flats_chk.isChecked()
+
     def reset_session_ui(self) -> None:
         """Reset all intake rows, append toggle, session name, nights list, and cutoff hint back to defaults."""
         self.clear_all_origins()
         self.append_session_chk.setChecked(False)
+        self.auto_match_flats_chk.setChecked(False)
+        self._last_effective = None
+        self.set_filter_exposure_groups([])
         self.set_auto_session_name("New Session")
         self.set_nights_summary({})
         self.effective_hint_lbl.setText("Auto cutoffs will compute once frames are analyzed.")
@@ -814,8 +963,41 @@ class LeftIntakePanel(QWidget):
         if files:
             self.set_selected_files(files)
 
+    def _on_sigma_combo_changed(self, idx: int) -> None:
+        if self._syncing_sigma:
+            return
+        preset_vals = {0: 1.5, 1: 2.5, 2: 3.5}
+        if idx in preset_vals:
+            self._syncing_sigma = True
+            try:
+                self.sigma_spin.setValue(preset_vals[idx])
+            finally:
+                self._syncing_sigma = False
+            self._emit_thresholds()
+
+    def _on_sigma_spin_changed(self, value: float) -> None:
+        if self._syncing_sigma:
+            return
+        self._syncing_sigma = True
+        try:
+            rounded = round(float(value), 1)
+            if abs(rounded - 1.5) < 1e-6:
+                self.sigma_combo.setCurrentIndex(0)
+            elif abs(rounded - 2.5) < 1e-6:
+                self.sigma_combo.setCurrentIndex(1)
+            elif abs(rounded - 3.5) < 1e-6:
+                self.sigma_combo.setCurrentIndex(2)
+            else:
+                self.sigma_combo.setCurrentIndex(3)
+        finally:
+            self._syncing_sigma = False
+        self._emit_thresholds()
+
     def _on_auto_mode_toggled(self, auto_enabled: bool) -> None:
         manual = not auto_enabled
+        self.sigma_combo.setEnabled(auto_enabled)
+        self.sigma_spin.setEnabled(auto_enabled)
+        self.drift_comp_chk.setEnabled(auto_enabled)
         for widget in (
             self.star_slider,
             self.star_spin,
@@ -836,24 +1018,96 @@ class LeftIntakePanel(QWidget):
         self.apply_threshold_config(defaults)
 
     def current_thresholds(self) -> ThresholdConfig:
+        auto = self.auto_threshold_chk.isChecked()
         return ThresholdConfig(
-            auto_mode=self.auto_threshold_chk.isChecked(),
+            auto_mode=auto,
             min_star_count=self.star_spin.value(),
             max_median_adu=float(self.median_spin.value()),
             max_fwhm_px=float(self.fwhm_spin.value()),
             max_eccentricity=float(self.ecc_spin.value()),
             max_faint_cloud=float(self.cloud_spin.value()),
+            sigma_multiplier=float(self.sigma_spin.value()),
+            drift_compensation=self.drift_comp_chk.isChecked(),
+            target_group_key="" if auto else self.selected_group_scope(),
         )
 
     def _emit_thresholds(self) -> None:
         if not self._loading_preset:
             self.thresholds_changed.emit(self.current_thresholds())
 
+    def set_manual_cutoff_from_frame(
+        self,
+        metric_key: str,
+        value: float | dict[str, float],
+    ) -> None:
+        """Switch to Manual mode, seed sliders from the current Auto cutoffs if transitioning,
+        copy the reference frame's metric(s), and re-evaluate immediately."""
+        self._loading_preset = True
+        try:
+            was_auto = self.auto_threshold_chk.isChecked()
+            if was_auto:
+                # Seed untouched sliders with active Auto cutoffs so setting 1 metric doesn't unexpectedly clip others
+                if self._last_effective is not None:
+                    eff = self._last_effective
+                    selected_grp = self.selected_group_scope()
+                    if selected_grp and selected_grp in eff.group_thresholds:
+                        eff = eff.group_thresholds[selected_grp]
+                    self.star_spin.setValue(
+                        max(self.star_spin.minimum(), min(self.star_spin.maximum(), int(eff.min_star_count)))
+                    )
+                    self.median_spin.setValue(
+                        max(
+                            self.median_spin.minimum(),
+                            min(self.median_spin.maximum(), int(round(eff.max_median_adu))),
+                        )
+                    )
+                    self.fwhm_spin.setValue(
+                        max(self.fwhm_spin.minimum(), min(self.fwhm_spin.maximum(), float(eff.max_fwhm_px)))
+                    )
+                    self.ecc_spin.setValue(
+                        max(self.ecc_spin.minimum(), min(self.ecc_spin.maximum(), float(eff.max_eccentricity)))
+                    )
+                    self.cloud_spin.setValue(
+                        max(self.cloud_spin.minimum(), min(self.cloud_spin.maximum(), float(eff.max_faint_cloud)))
+                    )
+                self.auto_threshold_chk.setChecked(False)
+                self._on_auto_mode_toggled(False)
+
+            updates = value if isinstance(value, dict) else {metric_key: float(value)}
+            if "min_star_count" in updates:
+                val = int(round(updates["min_star_count"]))
+                self.star_spin.setValue(max(self.star_spin.minimum(), min(self.star_spin.maximum(), val)))
+            if "max_median_adu" in updates:
+                val = int(round(updates["max_median_adu"]))
+                self.median_spin.setValue(
+                    max(self.median_spin.minimum(), min(self.median_spin.maximum(), val))
+                )
+            if "max_fwhm_px" in updates:
+                val = float(updates["max_fwhm_px"])
+                self.fwhm_spin.setValue(
+                    max(self.fwhm_spin.minimum(), min(self.fwhm_spin.maximum(), val))
+                )
+            if "max_eccentricity" in updates:
+                val = float(updates["max_eccentricity"])
+                self.ecc_spin.setValue(
+                    max(self.ecc_spin.minimum(), min(self.ecc_spin.maximum(), val))
+                )
+            if "max_faint_cloud" in updates:
+                val = float(updates["max_faint_cloud"])
+                self.cloud_spin.setValue(
+                    max(self.cloud_spin.minimum(), min(self.cloud_spin.maximum(), val))
+                )
+        finally:
+            self._loading_preset = False
+        self._emit_thresholds()
+
     def apply_threshold_config(self, config: ThresholdConfig) -> None:
         """Apply a ThresholdConfig to UI controls and emit a single thresholds_changed signal."""
         self._loading_preset = True
         try:
             self.auto_threshold_chk.setChecked(config.auto_mode)
+            self.sigma_spin.setValue(float(config.sigma_multiplier))
+            self.drift_comp_chk.setChecked(bool(config.drift_compensation))
             self.star_spin.setValue(int(config.min_star_count))
             self.median_spin.setValue(int(round(config.max_median_adu)))
             self.fwhm_spin.setValue(float(config.max_fwhm_px))

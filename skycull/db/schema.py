@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 7
 
 MigrationFn = Callable[[sqlite3.Connection], None]
 
@@ -155,12 +155,40 @@ def _migrate_v5_telescope_name(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE frames ADD COLUMN telescope_name TEXT NOT NULL DEFAULT '';")
 
 
+def _migrate_v6_pixel_scale_arcsec(conn: sqlite3.Connection) -> None:
+    """Add pixel_scale_arcsec column to frames idempotently for multi-sensor FWHM arcsec display."""
+    existing_cols = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(frames);").fetchall()
+    }
+    if "pixel_scale_arcsec" not in existing_cols:
+        conn.execute("ALTER TABLE frames ADD COLUMN pixel_scale_arcsec REAL;")
+
+
+def _migrate_v7_flat_matcher_metadata(conn: sqlite3.Connection) -> None:
+    """Add camera, focal length, rotator, focuser, and binning columns to frames idempotently."""
+    existing_cols = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(frames);").fetchall()
+    }
+    additions = (
+        ("camera_name", "TEXT NOT NULL DEFAULT ''"),
+        ("focal_length_mm", "REAL"),
+        ("rotator_deg", "REAL"),
+        ("focus_pos", "INTEGER"),
+        ("binning", "INTEGER"),
+    )
+    for col_name, col_def in additions:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE frames ADD COLUMN {col_name} {col_def};")
+
+
 MIGRATIONS: tuple[tuple[int, str, MigrationFn], ...] = (
     (1, "Initial SkyCull schema (sessions, session_nights, frames, app_settings)", _migrate_v1_initial),
     (2, "Add obs_night, bayer_pattern, and bg_spatial_std columns to frames", _migrate_v2_frame_analysis_columns),
     (3, "Add bg_peak_sigma column to frames for localized obstruction/beam detection", _migrate_v3_bg_peak_sigma),
     (4, "Add session_goals table for per-filter acquisition progress tracking", _migrate_v4_session_goals),
     (5, "Add telescope_name column to frames for equipment/header telescope rename tokens", _migrate_v5_telescope_name),
+    (6, "Add pixel_scale_arcsec column to frames for image-scale & FWHM arcsecond readout", _migrate_v6_pixel_scale_arcsec),
+    (7, "Add camera_name, focal_length_mm, rotator_deg, focus_pos, and binning columns for Smart Flat Matching", _migrate_v7_flat_matcher_metadata),
 )
 
 

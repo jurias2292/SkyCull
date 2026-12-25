@@ -46,6 +46,8 @@ def test_parse_seestar_header_fields() -> None:
     assert hdr.width == 2160
     assert hdr.height == 3840
     assert hdr.obs_night == "2026-12-22"
+    # Seestar S30 Pro: 2.9 um / 160 mm -> 3.739"/px
+    assert hdr.pixel_scale_arcsec == pytest.approx(3.739, abs=0.02)
 
     # Also verify IC 405 multi-night headers if present in ./test_samples/
     ic_dec7 = TEST_SAMPLES_DIR / "Light_IC 405_30.0s_LP_20261207-202845.fit"

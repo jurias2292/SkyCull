@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -68,6 +68,7 @@ class RightExportPanel(QWidget):
         self._frames: list[FrameRecord] = []
         self._origin_dir = ""
         self._destination_dir = ""
+        self._last_exported_dir: Path | None = None
         self._active_preview_kind = "combined"
         self._last_plan: list[PlannedTransfer] = []
         self._transfer_worker: TransferWorker | None = None
@@ -224,7 +225,7 @@ class RightExportPanel(QWidget):
         self.convert_cal_xisf_chk.setChecked(False)
         self.convert_cal_xisf_chk.setToolTip(
             "When checked, exported Flats, Darks, and Bias (.fit/.fits/.fts) are converted to "
-            "PixInsight-compatible XISF 1.0 (.xisf) preserving exact pixel bit depth and FITS "
+            "standard XISF 1.0 (.xisf) preserving exact pixel bit depth and FITS "
             "headers. Lights stay .fit/.fits and original source files remain untouched."
         )
         self.convert_cal_xisf_chk.toggled.connect(self._on_calibration_pattern_changed)
@@ -341,6 +342,13 @@ class RightExportPanel(QWidget):
         dest_row.addWidget(self.dest_browse_btn)
         dest_row.addWidget(self.start_btn)
 
+        self.open_dest_btn = QPushButton("Open Destination Folder")
+        self.open_dest_btn.setEnabled(False)
+        self.open_dest_btn.setToolTip(
+            "Opens the destination folder in File Explorer once files have been copied or moved."
+        )
+        self.open_dest_btn.clicked.connect(self.open_destination_folder)
+
         progress_row = QHBoxLayout()
         self.export_progress_bar = QProgressBar()
         self.export_progress_bar.setRange(0, 100)
@@ -358,6 +366,7 @@ class RightExportPanel(QWidget):
 
         layout.addLayout(scope_row)
         layout.addLayout(dest_row)
+        layout.addWidget(self.open_dest_btn)
         layout.addWidget(self.export_progress_container)
         return group
 
@@ -415,10 +424,10 @@ class RightExportPanel(QWidget):
 
                 tok = _resolve_telescope_token(sample_frame, scope)
                 example = _prefix_telescope(sample_frame.file_name, tok)
-                self.rename_preview_lbl.setText(f"Example: Lights/{example}")
+                self.rename_preview_lbl.setText(f"Example: SkyCull/Lights/{example}")
             else:
                 self.rename_preview_lbl.setText(
-                    "Filenames: Original names preserved → Lights / Flats / Bias / Darks"
+                    "Filenames: Original names preserved → SkyCull / {Lights, Flats, Bias, Darks}"
                 )
             return
 
@@ -430,7 +439,7 @@ class RightExportPanel(QWidget):
                 telescope_name=scope,
                 include_telescope=inc_scope,
             )
-            self.rename_preview_lbl.setText(f"Example: Lights/{rendered}")
+            self.rename_preview_lbl.setText(f"Example: SkyCull/Lights/{rendered}")
         except ValueError as exc:
             self.rename_preview_lbl.setText(f"Pattern error: {exc}")
 
@@ -457,6 +466,9 @@ class RightExportPanel(QWidget):
 
     def set_destination_dir(self, destination_dir: str, emit_signal: bool = False) -> None:
         cleaned = destination_dir.strip()
+        if cleaned != self._destination_dir:
+            self._last_exported_dir = None
+            self.open_dest_btn.setEnabled(False)
         self._destination_dir = cleaned
         if self.dest_edit.text().strip() != cleaned:
             self.dest_edit.setText(cleaned)
@@ -464,6 +476,24 @@ class RightExportPanel(QWidget):
             self.destination_changed.emit(cleaned)
         if self._frames:
             self._refresh_active_preview()
+
+    def reset_export_state(self) -> None:
+        """Disable the Open Destination Folder button until a new export completes."""
+        self._last_exported_dir = None
+        self.open_dest_btn.setEnabled(False)
+
+    def open_destination_folder(self) -> bool:
+        """Open the last exported destination folder in the OS file explorer."""
+        target = self._last_exported_dir or (
+            Path(self._destination_dir) if self._destination_dir else None
+        )
+        if target is None or not target.exists():
+            self.status_message.emit("Destination folder does not exist yet.")
+            return False
+        opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve())))
+        if opened:
+            self.status_message.emit(f"Opened destination folder: {target}")
+        return opened
 
     def set_session(self, session: SessionRecord | None) -> None:
         self._active_session = session
@@ -477,22 +507,28 @@ class RightExportPanel(QWidget):
             self._refresh_active_preview()
 
     def _calibration_counts(self) -> tuple[int, int, int]:
-        flats = sum(1 for f in self._frames if f.frame_type == "FLAT")
-        darks = sum(1 for f in self._frames if f.frame_type == "DARK")
-        biases = sum(1 for f in self._frames if f.frame_type == "BIAS")
+        flats = sum(1 for f in self._frames if f.frame_type == "FLAT" and f.status != "REJECTED")
+        darks = sum(1 for f in self._frames if f.frame_type == "DARK" and f.status != "REJECTED")
+        biases = sum(1 for f in self._frames if f.frame_type == "BIAS" and f.status != "REJECTED")
         return flats, darks, biases
 
     def set_frames(self, frames: list[FrameRecord]) -> None:
         self._frames = list(frames)
+        total_flats = sum(1 for f in self._frames if f.frame_type == "FLAT")
         flats, darks, biases = self._calibration_counts()
-        total_cal = flats + darks + biases
+        total_cal = total_flats + darks + biases
         if total_cal == 0:
             self.flats_count_lbl.setText(
                 "Detected: 0 flats · 0 darks · 0 biases (graceful no-op when none present)"
             )
+        elif flats != total_flats:
+            self.flats_count_lbl.setText(
+                f"Detected: {flats}/{total_flats} matched flats · {darks} darks · {biases} biases "
+                f"({flats + darks + biases} ready)"
+            )
         else:
             self.flats_count_lbl.setText(
-                f"Detected: {flats} flats · {darks} darks · {biases} biases ({total_cal} ready)"
+                f"Detected: {flats} flats · {darks} darks · {biases} biases ({flats + darks + biases} ready)"
             )
         self._update_rename_preview()
         self._refresh_summary_preview()
@@ -501,18 +537,29 @@ class RightExportPanel(QWidget):
         else:
             self._populate_dry_run_table([], "No frames queued yet.")
 
+    @staticmethod
+    def _resolve_skycull_output_root(base_dir: Path) -> Path:
+        """Automatically nest exports inside ``<base_dir>/SkyCull/`` unless already named ``SkyCull``."""
+        return base_dir if base_dir.name.lower() == "skycull" else (base_dir / "SkyCull")
+
     def _effective_destination_dir(self, prompt_if_empty: bool = False) -> Path | None:
         if self._destination_dir:
-            return Path(self._destination_dir)
+            return self._resolve_skycull_output_root(Path(self._destination_dir))
         if prompt_if_empty:
             chosen = QFileDialog.getExistingDirectory(self, "Select Destination Folder")
             if chosen:
                 self.set_destination_dir(chosen, emit_signal=True)
-                return Path(chosen)
+                return self._resolve_skycull_output_root(Path(chosen))
             return None
         if self._origin_dir:
-            return Path(self._origin_dir) / "SkyCull_Export"
-        return Path("./SkyCull_Export")
+            return self._resolve_skycull_output_root(Path(self._origin_dir))
+        return Path("./SkyCull")
+
+    def _display_destination_base(self, output_root: Path) -> Path:
+        """Return the user-selected base folder so dry-run previews show ``SkyCull\\Lights\\...``."""
+        if self._destination_dir:
+            return Path(self._destination_dir)
+        return output_root.parent if output_root.name.lower() == "skycull" else output_root
 
     def _populate_dry_run_table(
         self,
@@ -614,7 +661,7 @@ class RightExportPanel(QWidget):
         mode = self.current_operation_mode()
         dest_hint = str(dest_root) if self._destination_dir else f"{dest_root} (choose Destination below)"
         header = f"File Mapping Dry-Run ({mode}): {len(plan)} light(s) [{effective_filter}] → {dest_hint}"
-        self._populate_dry_run_table(plan, header, dest_root=dest_root)
+        self._populate_dry_run_table(plan, header, dest_root=self._display_destination_base(dest_root))
         if emit_status:
             self.status_message.emit(header)
         return plan
@@ -657,7 +704,7 @@ class RightExportPanel(QWidget):
             f"Calibration Dry-Run ({mode}{xisf_note}): {len(plan)} frame(s) "
             f"({flats}F/{darks}D/{biases}B) → {dest_root}"
         )
-        self._populate_dry_run_table(plan, header, dest_root=dest_root)
+        self._populate_dry_run_table(plan, header, dest_root=self._display_destination_base(dest_root))
         if emit_status:
             self.status_message.emit(header)
         return plan
@@ -694,6 +741,7 @@ class RightExportPanel(QWidget):
                 convert_to_xisf=self.convert_cal_xisf_chk.isChecked(),
                 telescope_name=self._active_telescope_name(),
                 include_telescope_in_name=self.include_telescope_cal_chk.isChecked(),
+                exclude_rejected=(status_filter != "ALL"),
             )
         except ValueError as exc:
             self._populate_dry_run_table([], f"Invalid pattern: {exc}")
@@ -708,7 +756,7 @@ class RightExportPanel(QWidget):
             f"Export Dry-Run ({mode}): {len(lights_plan)} light(s) [{status_filter}] + "
             f"{len(cal_plan)} calibration → {dest_hint}"
         )
-        self._populate_dry_run_table(combined, header, dest_root=dest_root)
+        self._populate_dry_run_table(combined, header, dest_root=self._display_destination_base(dest_root))
         if emit_status:
             self.status_message.emit(header)
         return combined
@@ -784,18 +832,37 @@ class RightExportPanel(QWidget):
         self.export_progress_bar.setFormat(f"{pct}% ({safe_cur}/{safe_total})")
         self.status_message.emit(message)
 
+    def _mark_export_folder_ready(self, result: ExecutionResult) -> None:
+        if result.completed <= 0:
+            return
+        candidate: Path | None = None
+        if self._destination_dir:
+            skycull_out = self._resolve_skycull_output_root(Path(self._destination_dir))
+            if skycull_out.is_dir():
+                candidate = skycull_out
+            elif Path(self._destination_dir).is_dir():
+                candidate = Path(self._destination_dir)
+        elif result.transfers:
+            parent = result.transfers[0].destination.parent
+            candidate = parent.parent if parent.parent.is_dir() else parent
+        if candidate is not None and candidate.is_dir():
+            self._last_exported_dir = candidate
+            self.open_dest_btn.setEnabled(True)
+
     def _on_transfer_finished(self, result: ExecutionResult) -> None:
         self._set_export_busy(False)
+        self._mark_export_folder_ready(result)
         self.status_message.emit(result.message)
         self.transfers_completed.emit(result)
         self._refresh_active_preview()
 
         if not self.suppress_completion_dialogs:
             verb = "copied" if result.mode == "COPY" else "moved"
+            shown_dest = str(self._last_exported_dir or self._destination_dir)
             detail = (
                 f"Your files have been {verb}.\n\n"
                 f"Completed: {result.completed}/{result.total_planned} file(s)\n"
-                f"Destination: {self._destination_dir}"
+                f"Destination: {shown_dest}"
             )
             if result.manifest_path is not None:
                 detail += f"\nManifest: {result.manifest_path.name}"
@@ -805,6 +872,7 @@ class RightExportPanel(QWidget):
 
     def _on_transfer_cancelled(self, result: ExecutionResult) -> None:
         self._set_export_busy(False)
+        self._mark_export_folder_ready(result)
         self.status_message.emit(result.message)
         if result.transfers:
             self.transfers_completed.emit(result)
@@ -821,9 +889,10 @@ class RightExportPanel(QWidget):
 
     def execute_organize_flats(self) -> ExecutionResult:
         """Synchronous helper (graceful no-op when 0 calibration frames exist)."""
+        dest_root = self._effective_destination_dir(prompt_if_empty=False)
         result = organize_calibration_frames(
             self._frames,
-            destination_dir=self._destination_dir or ".",
+            destination_dir=dest_root or Path("./SkyCull"),
             subfolder_pattern=self.flats_pattern_edit.text(),
             mode=self.current_operation_mode(),
             manifest_dir=self._manifest_dir,

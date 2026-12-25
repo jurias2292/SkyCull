@@ -179,6 +179,12 @@ QPushButton:pressed {{
     background-color: {PALETTE["bg_input"]};
 }}
 
+QPushButton:disabled {{
+    background-color: {PALETTE["bg_input"]};
+    color: {PALETTE["text_muted"]};
+    border-color: {PALETTE["border"]};
+}}
+
 QPushButton[variant="primary"] {{
     background-color: #164e63;
     border-color: {PALETTE["accent"]};
