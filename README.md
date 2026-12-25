@@ -1,6 +1,12 @@
-# SkyCull
+<p align="center">
+  <img src="assets/skycull_logo.png" alt="SkyCull Logo" width="140" />
+</p>
 
-**SkyCull** is a standalone, 100% offline, portable Windows 11 desktop application for astrophotography FITS/XISF sub-exposure inspection, culling, batch renaming, calibration frame organization, and multi-night session tracking.
+<h1 align="center">SkyCull</h1>
+
+<p align="center">
+  <strong>Offline, portable Windows 11 desktop app for astrophotography FITS/XISF sub-exposure inspection, culling, batch renaming, calibration frame organization, and multi-night session tracking.</strong>
+</p>
 
 ---
 
