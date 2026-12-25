@@ -8,19 +8,53 @@
   <strong>Offline, portable Windows 11 desktop app for astrophotography FITS/XISF sub-exposure inspection, culling, batch renaming, calibration frame organization, and multi-night session tracking.</strong>
 </p>
 
+<p align="center">
+  <a href="https://github.com/jurias2292/SkyCull/releases/latest">
+    <img src="https://img.shields.io/github/v/release/jurias2292/SkyCull?label=Latest%20Version&color=2ea043&style=for-the-badge" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/jurias2292/SkyCull/releases">
+    <img src="https://img.shields.io/github/downloads/jurias2292/SkyCull/total?label=Downloads&color=1f6feb&style=for-the-badge" alt="Total Downloads" />
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2011%20Portable-555555?style=for-the-badge" alt="Windows 11 Portable" />
+  <img src="https://img.shields.io/badge/Runtime-100%25%20Offline-d29922?style=for-the-badge" alt="100% Offline" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip"><strong>⬇ Download Latest Version (v1.1.0 — Windows Portable ZIP)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/jurias2292/SkyCull/releases/latest">Latest Release Notes</a>
+  &nbsp;·&nbsp;
+  <a href="#versions--downloads">All Versions</a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
 ---
 
 ## Quick Start (Portable Windows Release)
 
 SkyCull is distributed as a **portable Windows application**—no installer, admin privileges, or Python environment required.
 
-1. Download **`SkyCull-v1.1.0-Windows.zip`** from the [Latest GitHub Release (v1.1.0)](https://github.com/jurias2292/SkyCull/releases/latest) (direct download: [`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip)).
+1. Download the latest release (**[`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip)**) or pick a specific version from the [Versions & Downloads](#versions--downloads) table below.
 2. Extract the ZIP archive into any folder you choose (for example, `SkyCull\`).
 3. Double-click **`SkyCull.exe`** to launch.
 4. **Windows SmartScreen prompt:** Because this portable release is unsigned, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **`More info`** → **`Run anyway`** to start SkyCull.
 5. On first launch, review and accept the one-time **File Safety & Backup Disclaimer** to continue (it will not appear again once accepted, and your acceptance date stays visible under `Help → About`).
 
-### Portable `./data/` Storage
+---
+
+## Versions & Downloads
+
+The newest recommended version is always listed first. Older versions remain available if you need to roll back or compare releases.
+
+| Version | Status | Release Date | Portable Windows Download | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **`v1.1.0`** | **Latest (Recommended)** | 2026-12-25 | **[`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip)** | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.1.0) — Smart Flat Matcher, per-(Filter, Exposure) Auto grouping, reference-frame cutoffs, Sigma slider, Elongated badges, rolling-median drift compensation, multi-sensor arcsec FWHM, adaptive layout |
+| `v1.0.0` | Previous | 2026-12-25 | [`SkyCull-v1.0.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.0.0/SkyCull-v1.0.0-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.0.0) — Initial portable Windows release |
+
+> Looking for the full archive or source snapshots? Visit the **[GitHub Releases](https://github.com/jurias2292/SkyCull/releases)** page or read the full **[`CHANGELOG.md`](CHANGELOG.md)**.
+
+### Portable `./data/` Storage & Safe Updates
 - SkyCull stores all runtime data inside a local **`./data/`** folder created automatically next to `SkyCull.exe`:
   - `./data/skycull.db` — Saved multi-night sessions, frame metrics, and per-filter acquisition goals (SQLite)
   - `./data/profiles/*.json` — Saved equipment profiles
@@ -28,7 +62,7 @@ SkyCull is distributed as a **portable Windows application**—no installer, adm
   - `./data/cache/` — Local stretched thumbnail cache
   - `./data/logs/` — Application logs and JSON export manifests
 - **100% Offline:** SkyCull never connects to the internet or sends telemetry.
-- **Safe Updates:** When upgrading to a newer release, keep your existing `./data/` folder next to `SkyCull.exe` to preserve all saved sessions, equipment profiles, custom threshold presets, and session goals.
+- **Upgrading to a Newer Version:** Simply copy your existing `./data/` folder into the new release's folder next to `SkyCull.exe`. All saved sessions, equipment profiles, custom presets, and goals carry over automatically, and `skycull.db` migrates safely without data loss.
 
 ---
 
