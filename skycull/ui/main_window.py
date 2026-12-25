@@ -1,0 +1,725 @@
+"""Main application window implementing SkyCull's ImPPG-style three-column dark workspace."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QCloseEvent, QIcon
+from PySide6.QtWidgets import (
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QSplitter,
+    QStatusBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from skycull import APP_NAME, APP_VERSION
+from skycull.core.analyzer import compute_auto_thresholds, evaluate_thresholds
+from skycull.core.exporter import ExecutionResult
+from skycull.core.fits_parser import (
+    auto_stretch_image,
+    compute_stf_parameters,
+    group_frames_by_night,
+    load_fits_frame,
+    prepare_preview_luminance,
+    stretch_normalized_image,
+)
+from skycull.core.models import (
+    EffectiveThresholds,
+    EquipmentProfile,
+    FrameRecord,
+    SessionRecord,
+    ThresholdConfig,
+)
+from skycull.core.worker import (
+    FitsAnalysisWorker,
+    load_session_thumbnails_from_cache,
+    save_thumbnail_to_cache,
+)
+from skycull.db.database import Database
+from skycull.ui.dialogs.about_dialog import AboutDialog
+from skycull.ui.dialogs.equipment_profile_dialog import EquipmentProfileDialog
+from skycull.ui.dialogs.session_browser_dialog import SessionBrowserDialog
+from skycull.ui.dialogs.session_goals_dialog import SessionGoalsDialog
+from skycull.ui.panels.bottom_filmstrip import BottomFilmstripPanel, ThumbSource
+from skycull.ui.panels.center_inspector import CenterInspectorPanel
+from skycull.ui.panels.left_intake import LeftIntakePanel
+from skycull.ui.panels.right_export import RightExportPanel
+from skycull.utils.paths import AppPaths, get_asset_path
+from skycull.utils.presets import ThresholdPresetStore
+from skycull.utils.profiles import ProfileStore
+
+logger = logging.getLogger("skycull.ui.main_window")
+
+
+class MainWindow(QMainWindow):
+    """Top-level SkyCull window with three-column workspace and bottom FITS filmstrip."""
+
+    def __init__(
+        self,
+        paths: AppPaths,
+        db: Database,
+        profile_store: ProfileStore,
+        preset_store: ThresholdPresetStore | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.paths = paths
+        self.db = db
+        self.profile_store = profile_store
+        self.preset_store = preset_store or ThresholdPresetStore(paths.presets_dir)
+        self._active_session: SessionRecord | None = None
+        self._frames: list[FrameRecord] = []
+        self._frames_by_id: dict[int, FrameRecord] = {}
+        self._thumbnails_by_id: dict[int, ThumbSource] = {}
+        self._norm_preview_cache: dict[str, np.ndarray] = {}
+        self._selected_frame_id: int | None = None
+        self._worker: FitsAnalysisWorker | None = None
+        self.suppress_completion_dialogs: bool = False
+
+        self.setWindowTitle(APP_NAME)
+        for icon_name in ("skycull_icon.ico", "skycull_icon.png"):
+            icon_path = get_asset_path(icon_name)
+            if icon_path.is_file():
+                icon = QIcon(str(icon_path))
+                if not icon.isNull():
+                    self.setWindowIcon(icon)
+                    break
+        self.resize(1440, 880)
+        self.setMinimumSize(1080, 680)
+
+        self._build_menu_bar()
+        self._build_workspace()
+        self._build_status_bar()
+        self._connect_signals()
+
+        # Sync initial equipment profile into the right summary panel
+        self.right_panel.set_equipment_profile(self.left_panel.current_profile())
+
+    def _build_menu_bar(self) -> None:
+        menu_bar = self.menuBar()
+
+        file_menu = menu_bar.addMenu("&File")
+        open_origin_act = QAction("Select Origin Folder...", self)
+        open_origin_act.triggered.connect(lambda: self.left_panel.browse_origin_folder())
+        open_files_act = QAction("Select Origin Files...", self)
+        open_files_act.triggered.connect(lambda: self.left_panel.browse_origin_files())
+        open_dest_act = QAction("Select Destination Folder...", self)
+        open_dest_act.triggered.connect(lambda: self.right_panel.browse_destination())
+        export_csv_act = QAction("Export Metrics CSV...", self)
+        export_csv_act.triggered.connect(lambda: self.right_panel.export_csv_dialog())
+        exit_act = QAction("Exit", self)
+        exit_act.triggered.connect(self.close)
+        file_menu.addAction(open_origin_act)
+        file_menu.addAction(open_files_act)
+        file_menu.addAction(open_dest_act)
+        file_menu.addAction(export_csv_act)
+        file_menu.addSeparator()
+        file_menu.addAction(exit_act)
+
+        profiles_menu = menu_bar.addMenu("&Equipment Profiles")
+        add_prof_act = QAction("Add New Profile...", self)
+        add_prof_act.triggered.connect(lambda: self.show_equipment_profiles_dialog(add_new=True))
+        edit_prof_act = QAction("Edit Active Profile...", self)
+        edit_prof_act.triggered.connect(lambda: self.show_equipment_profiles_dialog(add_new=False))
+        manage_prof_act = QAction("Manage Saved Profiles...", self)
+        manage_prof_act.triggered.connect(lambda: self.show_equipment_profiles_dialog(add_new=False))
+        profiles_menu.addAction(add_prof_act)
+        profiles_menu.addAction(edit_prof_act)
+        profiles_menu.addSeparator()
+        profiles_menu.addAction(manage_prof_act)
+
+        session_menu = menu_bar.addMenu("&Session")
+        scan_act = QAction("Scan & Analyze Session", self)
+        scan_act.triggered.connect(self._on_scan_requested)
+        browse_sessions_act = QAction("Browse / Reload Saved Sessions...", self)
+        browse_sessions_act.triggered.connect(self.show_session_browser)
+        goals_act = QAction("Session Goals & Progress...", self)
+        goals_act.triggered.connect(self.show_session_goals)
+        session_menu.addAction(scan_act)
+        session_menu.addAction(browse_sessions_act)
+        session_menu.addSeparator()
+        session_menu.addAction(goals_act)
+
+        help_menu = menu_bar.addMenu("&Help")
+        about_act = QAction("About SkyCull & Disclaimer...", self)
+        about_act.triggered.connect(self.show_about_dialog)
+        help_menu.addAction(about_act)
+
+    def _build_workspace(self) -> None:
+        central = QWidget()
+        root_layout = QVBoxLayout(central)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self.left_panel = LeftIntakePanel(self.profile_store, preset_store=self.preset_store)
+        self.center_panel = CenterInspectorPanel()
+        self.right_panel = RightExportPanel(manifest_dir=self.paths.logs_dir)
+        self.filmstrip_panel = BottomFilmstripPanel()
+
+        self.columns_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.columns_splitter.addWidget(self.left_panel)
+        self.columns_splitter.addWidget(self.center_panel)
+        self.columns_splitter.addWidget(self.right_panel)
+        self.columns_splitter.setSizes([365, 705, 370])
+        self.columns_splitter.setStretchFactor(0, 0)
+        self.columns_splitter.setStretchFactor(1, 1)
+        self.columns_splitter.setStretchFactor(2, 0)
+
+        self.main_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.main_splitter.addWidget(self.columns_splitter)
+        self.main_splitter.addWidget(self.filmstrip_panel)
+        self.main_splitter.setSizes([710, 170])
+        self.main_splitter.setStretchFactor(0, 1)
+        self.main_splitter.setStretchFactor(1, 0)
+
+        root_layout.addWidget(self.main_splitter)
+        self.setCentralWidget(central)
+
+    def _build_status_bar(self) -> None:
+        bar = QStatusBar()
+        self.setStatusBar(bar)
+
+        self.mode_badge_lbl = QLabel("Mode: Copy (Safe)")
+        self.mode_badge_lbl.setStyleSheet(
+            "color: #bbf7d0; background-color: #132a1d; border: 1px solid #22c55e; "
+            "border-radius: 4px; padding: 1px 8px; font-weight: 600;"
+        )
+        self.db_status_lbl = QLabel(
+            f"DB: ./data/{self.paths.db_path.name} (v{self.db.get_schema_version()})  |  Offline"
+        )
+        self.db_status_lbl.setProperty("role", "mono")
+
+        bar.addPermanentWidget(self.mode_badge_lbl)
+        bar.addPermanentWidget(self.db_status_lbl)
+        bar.showMessage(f"{APP_NAME} v{APP_VERSION} ready — non-destructive defaults active.")
+
+    def _connect_signals(self) -> None:
+        self.left_panel.origin_changed.connect(self._on_origin_changed)
+        self.left_panel.thresholds_changed.connect(self._on_thresholds_changed)
+        self.left_panel.profile_changed.connect(self._on_profile_changed)
+        self.left_panel.add_profile_requested.connect(
+            lambda: self.show_equipment_profiles_dialog(add_new=True)
+        )
+        self.left_panel.edit_profile_requested.connect(
+            lambda: self.show_equipment_profiles_dialog(add_new=False)
+        )
+        self.left_panel.scan_requested.connect(self._on_scan_requested)
+        self.left_panel.reset_session_requested.connect(self.reset_session)
+        self.left_panel.cancel_requested.connect(self._on_cancel_requested)
+        self.left_panel.browse_sessions_requested.connect(self.show_session_browser)
+        self.left_panel.session_goals_requested.connect(self.show_session_goals)
+
+        self.filmstrip_panel.frame_selected.connect(self.select_frame)
+        self.center_panel.frame_selected.connect(self.select_frame)
+        self.center_panel.frame_status_requested.connect(self._on_frame_status_requested)
+        self.center_panel.stretch_toggled.connect(self._on_stretch_toggled)
+        self.center_panel.manual_stretch_changed.connect(self._on_manual_stretch_changed)
+
+        self.right_panel.destination_changed.connect(self._on_destination_changed)
+        self.right_panel.operation_mode_changed.connect(self._on_operation_mode_changed)
+        self.right_panel.transfers_completed.connect(self._on_transfers_completed)
+        self.right_panel.status_message.connect(self.statusBar().showMessage)
+
+    def _on_origin_changed(self, path: str) -> None:
+        self.right_panel.set_origin_dir(path)
+        self.statusBar().showMessage(f"Origin set: {path or '(none)'}")
+
+    def _on_destination_changed(self, path: str) -> None:
+        self.statusBar().showMessage(f"Destination folder set: {path or '(none)'}")
+
+    def _clear_in_memory_session_state(self) -> None:
+        """Clear active in-memory frames, preview, metrics, scatter plot, and filmstrip without touching DB."""
+        self._active_session = None
+        self._frames = []
+        self._frames_by_id = {}
+        self._thumbnails_by_id = {}
+        self._norm_preview_cache.clear()
+        self._selected_frame_id = None
+        self.center_panel.set_frames([])
+        self.center_panel.display_frame(None)
+        self.filmstrip_panel.set_frames([])
+        self.right_panel.set_session(None)
+        self.right_panel.set_frames([])
+        self.left_panel.set_nights_summary({})
+
+    def reset_session(self) -> None:
+        """Reset all origin selectors and loaded session views while preserving SQLite, profiles, and presets."""
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.request_cancel()
+            self._worker.wait(3000)
+            self.left_panel.set_busy(False)
+        self._clear_in_memory_session_state()
+        self.left_panel.reset_session_ui()
+        self.right_panel.set_origin_dir("")
+        self.statusBar().showMessage(
+            "Session cleared — saved sessions, equipment profiles, and presets remain intact."
+        )
+
+    def start_analysis(
+        self,
+        input_paths: Sequence[str | Path],
+        calibration_paths: Mapping[str, Sequence[str | Path]] | None = None,
+        append_to_session: bool = False,
+    ) -> None:
+        """Launch background FITS/XISF parsing & SEP analysis on Lights plus optional Calibration folders.
+
+        When ``append_to_session=True`` and a session is currently loaded, newly discovered
+        frames are appended to the active session (skipping duplicate file paths) instead
+        of clearing the workspace and creating a new session.
+        """
+        if self._worker is not None and self._worker.isRunning():
+            self.statusBar().showMessage("Analysis is already running — cancel it first to start a new batch.")
+            return
+
+        cleaned_lights = [Path(p) for p in input_paths if str(p).strip()]
+        cleaned_cal: dict[str, list[Path]] = {}
+        if calibration_paths:
+            for ftype in ("FLAT", "DARK", "BIAS"):
+                paths = [Path(p) for p in (calibration_paths.get(ftype) or ()) if str(p).strip()]
+                if paths:
+                    cleaned_cal[ftype] = paths
+
+        if not cleaned_lights and not cleaned_cal:
+            self.statusBar().showMessage(
+                "Select a Lights folder/files or calibration folder(s) first."
+            )
+            return
+
+        use_append = bool(
+            append_to_session
+            and self._active_session is not None
+            and self._active_session.id is not None
+        )
+        existing_session = self._active_session if use_append else None
+        existing_frames = list(self._frames) if use_append else []
+
+        if not use_append:
+            # Clear previous target's in-memory frames before loading the new batch
+            self._clear_in_memory_session_state()
+
+        origin_dir = self.left_panel.origin_folder_path()
+        if not origin_dir:
+            first_source = (
+                cleaned_lights[0]
+                if cleaned_lights
+                else next(iter(cleaned_cal.values()))[0]
+            )
+            origin_dir = str(first_source if first_source.is_dir() else first_source.parent)
+            if cleaned_lights:
+                self.left_panel.set_origin_folder(origin_dir)
+        self.right_panel.set_origin_dir(origin_dir)
+
+        self.left_panel.set_busy(True)
+        self.statusBar().showMessage(
+            f"Appending frames to '{existing_session.name}'..."
+            if use_append and existing_session is not None
+            else "Starting background FITS & SEP analysis..."
+        )
+
+        worker = FitsAnalysisWorker(
+            input_paths=cleaned_lights,
+            calibration_paths=cleaned_cal,
+            db_path=self.paths.db_path,
+            session_name=self.left_panel.session_name_edit.text(),
+            origin_dir=origin_dir,
+            destination_dir=self.right_panel.destination_dir(),
+            equipment_profile=self.left_panel.current_profile().name,
+            threshold_config=self.left_panel.current_thresholds(),
+            auto_name_session=self.left_panel.should_auto_name_session(),
+            cache_dir=self.paths.cache_dir,
+            existing_session=existing_session,
+            existing_frames=existing_frames,
+            parent=self,
+        )
+        worker.progress.connect(self._on_worker_progress)
+        worker.finished_batch.connect(self._on_worker_finished)
+        worker.cancelled.connect(self._on_worker_cancelled)
+        worker.failed.connect(self._on_worker_failed)
+        worker.finished.connect(self._on_worker_cleanup)
+        self._worker = worker
+        worker.start()
+
+    def _on_worker_progress(self, current: int, total: int, message: str) -> None:
+        self.left_panel.update_progress(current, total, message)
+        self.statusBar().showMessage(message)
+
+    def _on_worker_finished(
+        self,
+        session: SessionRecord,
+        frames: list[FrameRecord],
+        thumbs_by_id: dict[int, np.ndarray],
+        effective: EffectiveThresholds,
+    ) -> None:
+        was_append = bool(self._worker.was_append) if self._worker is not None else False
+        added_count = int(self._worker.added_count) if self._worker is not None else len(frames)
+        skipped_dups = int(self._worker.skipped_duplicates) if self._worker is not None else 0
+
+        self._active_session = session
+        self.left_panel.set_busy(False)
+        self.left_panel.set_auto_session_name(session.name)
+        self.left_panel.set_nights_summary(group_frames_by_night(frames))
+        self.left_panel.set_effective_thresholds_hint(effective)
+        self.right_panel.set_session(session)
+
+        merged_thumbs: dict[int, ThumbSource] = (
+            dict(self._thumbnails_by_id) if was_append else {}
+        )
+        merged_thumbs.update(thumbs_by_id)
+        self.load_frames(frames, thumbnails=merged_thumbs)
+
+        lights = [f for f in frames if f.frame_type in ("LIGHT", "UNKNOWN")]
+        flats = sum(1 for f in frames if f.frame_type == "FLAT")
+        darks = sum(1 for f in frames if f.frame_type == "DARK")
+        biases = sum(1 for f in frames if f.frame_type == "BIAS")
+        accepted = sum(1 for f in lights if f.status == "ACCEPTED")
+        rejected = sum(1 for f in lights if f.status == "REJECTED")
+
+        if was_append:
+            dup_note = f" ({skipped_dups} duplicate(s) skipped)" if skipped_dups else ""
+            summary_msg = (
+                f"Appended {added_count} new frame(s) to '{session.name}'{dup_note} — "
+                f"total: {len(lights)} lights ({accepted} accepted, {rejected} rejected), "
+                f"{flats}F/{darks}D/{biases}B calibration."
+            )
+            dialog_title = "Frames Appended"
+            dialog_body = (
+                f"Added {added_count} new frame(s) to the current session{dup_note}.\n\n"
+                f"Session: {session.name}\n"
+                f"Total light frames: {len(lights)} ({accepted} accepted, {rejected} rejected)\n"
+                f"Total calibration frames: {flats} flats, {darks} darks, {biases} biases"
+            )
+        else:
+            summary_msg = (
+                f"Your files have been loaded and analyzed — '{session.name}': "
+                f"{len(lights)} lights ({accepted} accepted, {rejected} rejected), "
+                f"{flats}F/{darks}D/{biases}B calibration."
+            )
+            dialog_title = "Analysis Complete"
+            dialog_body = (
+                f"Your files have been loaded and analyzed.\n\n"
+                f"Session: {session.name}\n"
+                f"Light frames: {len(lights)} ({accepted} accepted, {rejected} rejected)\n"
+                f"Calibration frames: {flats} flats, {darks} darks, {biases} biases"
+            )
+
+        self.statusBar().showMessage(summary_msg)
+        if not self.suppress_completion_dialogs:
+            QMessageBox.information(self, dialog_title, dialog_body)
+
+    def _on_worker_cancelled(self) -> None:
+        self.left_panel.set_busy(False)
+        self.statusBar().showMessage("FITS analysis cancelled.")
+
+    def _on_worker_failed(self, error_text: str) -> None:
+        self.left_panel.set_busy(False)
+        self.statusBar().showMessage(f"Analysis failed: {error_text}")
+
+    def _on_worker_cleanup(self) -> None:
+        if self._worker is not None:
+            self._worker.deleteLater()
+            self._worker = None
+
+    def _on_cancel_requested(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.request_cancel()
+            self.statusBar().showMessage("Cancelling FITS analysis...")
+
+    def load_frames(
+        self,
+        frames: list[FrameRecord],
+        thumbnails: Mapping[int, ThumbSource] | None = None,
+    ) -> None:
+        """Synchronize loaded frames across Center inspector, scatter plot, filmstrip, and summaries."""
+        self._frames = list(frames)
+        self._frames_by_id = {
+            (frame.id if frame.id is not None else idx): frame
+            for idx, frame in enumerate(self._frames)
+        }
+        if thumbnails is not None:
+            self._thumbnails_by_id = dict(thumbnails)
+
+        self.center_panel.set_frames(self._frames)
+        self.filmstrip_panel.set_frames(self._frames, thumbnails=self._thumbnails_by_id)
+        self.right_panel.set_frames(self._frames)
+        if self._frames:
+            first_id = self._frames[0].id if self._frames[0].id is not None else 0
+            self.select_frame(first_id)
+        else:
+            self._selected_frame_id = None
+            self.center_panel.display_frame(None)
+
+    def select_frame(self, frame_id: int) -> None:
+        """Select a frame across filmstrip, center preview/readout, and scatter plot."""
+        self._selected_frame_id = frame_id
+        frame = self._frames_by_id.get(frame_id)
+        self.filmstrip_panel.select_frame(frame_id)
+        self.center_panel.display_frame(frame)
+        self._render_frame_preview(frame)
+
+    def _load_normalized_preview(self, frame: FrameRecord) -> np.ndarray | None:
+        norm = self._norm_preview_cache.get(frame.file_path)
+        if norm is not None:
+            return norm
+        path = Path(frame.file_path)
+        if not path.is_file():
+            return None
+        try:
+            header, raw = load_fits_frame(path, load_data=True)
+            if raw is None:
+                return None
+            bayer = frame.bayer_pattern or header.bayer_pattern
+            norm = prepare_preview_luminance(raw, bayer_pattern=bayer, max_dim=1600)
+            if len(self._norm_preview_cache) >= 16:
+                self._norm_preview_cache.pop(next(iter(self._norm_preview_cache)))
+            self._norm_preview_cache[frame.file_path] = norm
+
+            # Lazily populate filmstrip thumbnail if not yet cached for this frame
+            fid = frame.id if frame.id is not None else self._selected_frame_id
+            if fid is not None and fid not in self._thumbnails_by_id:
+                thumb = auto_stretch_image(raw, bayer_pattern=bayer, max_dim=160, stf=True)
+                self._thumbnails_by_id[fid] = thumb
+                self.filmstrip_panel.update_frame_thumbnail(fid, thumb)
+                if (
+                    self._active_session is not None
+                    and self._active_session.id is not None
+                    and frame.id is not None
+                ):
+                    save_thumbnail_to_cache(
+                        self.paths.cache_dir,
+                        self._active_session.id,
+                        frame.id,
+                        thumb,
+                    )
+            return norm
+        except Exception as exc:
+            logger.warning("Failed to load FITS preview '%s': %s", path, exc)
+            return None
+
+    def _render_frame_preview(self, frame: FrameRecord | None, fit: bool = True) -> None:
+        if frame is None or not frame.file_path:
+            self.center_panel.set_preview_image(None)
+            return
+
+        norm = self._load_normalized_preview(frame)
+        if norm is None:
+            fallback_thumb = self._thumbnails_by_id.get(frame.id or -1)
+            preview = fallback_thumb if isinstance(fallback_thumb, np.ndarray) else None
+            self.center_panel.set_preview_image(preview, fit=fit)
+            return
+
+        mode = self.center_panel.stretch_mode()
+        if mode == "stf":
+            s, m, h = compute_stf_parameters(norm)
+            self.center_panel.set_manual_stretch_values(s, m, h)
+            preview = stretch_normalized_image(norm, stf=False, shadows=s, midtone=m, highlights=h)
+        elif mode == "linear":
+            # Auto-Stretch unchecked cleanly: display raw linear (unstretched) image
+            preview = stretch_normalized_image(norm, stf=False, shadows=0.0, midtone=0.5, highlights=1.0)
+        else:
+            # Explicit manual stretch adjusted by the user's sliders
+            s, m, h = self.center_panel.manual_stretch_values()
+            preview = stretch_normalized_image(norm, stf=False, shadows=s, midtone=m, highlights=h)
+
+        self.center_panel.set_preview_image(preview, fit=fit)
+
+    def _on_stretch_toggled(self, _enabled: bool) -> None:
+        if self._selected_frame_id is not None:
+            self._render_frame_preview(self._frames_by_id.get(self._selected_frame_id), fit=False)
+
+    def _on_manual_stretch_changed(self, _shadows: float, _midtone: float, _highlights: float) -> None:
+        if self._selected_frame_id is not None:
+            self._render_frame_preview(self._frames_by_id.get(self._selected_frame_id), fit=False)
+
+    def _on_frame_status_requested(self, frame_id: int, new_status: str) -> None:
+        frame = self._frames_by_id.get(frame_id)
+        if frame is None:
+            return
+        frame.status = new_status
+        frame.status_locked = True
+        if new_status == "ACCEPTED":
+            frame.reject_reasons = []
+        if frame.id is not None:
+            self.db.update_frame_statuses([frame])
+        self.center_panel.set_frames(self._frames)
+        self.center_panel.display_frame(frame)
+        self.filmstrip_panel.set_frames(self._frames, thumbnails=self._thumbnails_by_id)
+        self.filmstrip_panel.select_frame(frame_id)
+        self.right_panel.set_frames(self._frames)
+        self.statusBar().showMessage(f"Frame '{frame.file_name}' manually marked {new_status}.")
+
+    def _on_transfers_completed(self, result: ExecutionResult) -> None:
+        """Keep in-memory frame paths valid when the user explicitly chose Move mode."""
+        if result.mode != "MOVE" or not result.transfers:
+            return
+        moved_map = {
+            str(t.source.resolve()): t.destination
+            for t in result.transfers
+            if not t.convert_to_xisf
+        }
+        if not moved_map:
+            return
+        for frame in self._frames:
+            if not frame.file_path:
+                continue
+            resolved = str(Path(frame.file_path).resolve())
+            if resolved in moved_map:
+                new_path = moved_map[resolved]
+                frame.file_path = str(new_path)
+                frame.file_name = new_path.name
+        self._norm_preview_cache.clear()
+        self.filmstrip_panel.set_frames(self._frames, thumbnails=self._thumbnails_by_id)
+        if self._selected_frame_id is not None:
+            self.select_frame(self._selected_frame_id)
+
+    def _on_thresholds_changed(self, config: ThresholdConfig) -> None:
+        if not self._frames:
+            mode = "Auto" if config.auto_mode else "Manual"
+            self.statusBar().showMessage(
+                f"Thresholds updated ({mode}): Stars≥{config.min_star_count}, "
+                f"Median≤{config.max_median_adu:.0f}, FWHM≤{config.max_fwhm_px:.1f}px"
+            )
+            return
+
+        effective = evaluate_thresholds(self._frames, config, respect_locked=True)
+        self.db.update_frame_statuses(self._frames)
+        self.left_panel.set_effective_thresholds_hint(effective)
+        self.center_panel.set_frames(self._frames)
+        if self._selected_frame_id is not None:
+            self.center_panel.display_frame(self._frames_by_id.get(self._selected_frame_id))
+        self.filmstrip_panel.set_frames(self._frames, thumbnails=self._thumbnails_by_id)
+        self.filmstrip_panel.select_frame(self._selected_frame_id)
+        self.right_panel.set_frames(self._frames)
+
+        lights = [f for f in self._frames if f.frame_type in ("LIGHT", "UNKNOWN")]
+        accepted = sum(1 for f in lights if f.status == "ACCEPTED")
+        rejected = sum(1 for f in lights if f.status == "REJECTED")
+        mode = "Auto" if effective.auto_mode else "Manual"
+        self.statusBar().showMessage(
+            f"{mode} thresholds applied: {accepted} accepted, {rejected} rejected "
+            f"(Cloud ≤ {effective.max_faint_cloud:.2f})."
+        )
+
+    def _on_profile_changed(self, profile: EquipmentProfile) -> None:
+        self.right_panel.set_equipment_profile(profile)
+        self.statusBar().showMessage(f"Active equipment profile: {profile.name}")
+
+    def _on_operation_mode_changed(self, mode: str) -> None:
+        if mode == "MOVE":
+            self.mode_badge_lbl.setText("Mode: Move (Confirm Required)")
+            self.mode_badge_lbl.setStyleSheet(
+                "color: #fde68a; background-color: #2e2212; border: 1px solid #f59e0b; "
+                "border-radius: 4px; padding: 1px 8px; font-weight: 600;"
+            )
+        else:
+            self.mode_badge_lbl.setText("Mode: Copy (Safe)")
+            self.mode_badge_lbl.setStyleSheet(
+                "color: #bbf7d0; background-color: #132a1d; border: 1px solid #22c55e; "
+                "border-radius: 4px; padding: 1px 8px; font-weight: 600;"
+            )
+
+    def _on_scan_requested(self) -> None:
+        lights = self.left_panel.selected_intake_paths()
+        cal_paths = self.left_panel.calibration_intake_paths()
+        if not lights and not cal_paths:
+            self.statusBar().showMessage(
+                "Choose a Lights folder/files or calibration folder(s) to scan."
+            )
+            return
+        self.start_analysis(
+            lights,
+            calibration_paths=cal_paths,
+            append_to_session=self.left_panel.append_to_session_enabled(),
+        )
+
+    def show_equipment_profiles_dialog(self, add_new: bool = False) -> None:
+        """Open the Equipment Profiles popup dialog to add, edit, or delete saved profiles."""
+        active_name = self.left_panel.current_profile().name
+        dialog = EquipmentProfileDialog(
+            self.profile_store,
+            initial_profile_name=active_name,
+            add_new=add_new,
+            parent=self,
+        )
+        dialog.exec()
+        self.left_panel.refresh_profiles(select_name=dialog.selected_profile_name)
+
+    def load_saved_session(self, session_id: int) -> bool:
+        """Reload a previously persisted session from SQLite without re-running SEP."""
+        session = self.db.get_session(session_id)
+        if session is None:
+            self.statusBar().showMessage(f"Session #{session_id} not found in database.")
+            return False
+
+        frames = self.db.list_frames(session_id)
+        self._active_session = session
+        self._norm_preview_cache.clear()
+        self._thumbnails_by_id.clear()
+
+        self.left_panel.set_auto_session_name(session.name)
+        self.left_panel.set_origin_folder(session.origin_dir)
+        self.left_panel.set_nights_summary(group_frames_by_night(frames))
+
+        if session.equipment_profile:
+            self.left_panel.refresh_profiles(select_name=session.equipment_profile)
+
+        self.right_panel.set_origin_dir(session.origin_dir)
+        self.right_panel.set_destination_dir(session.destination_dir)
+        self.right_panel.set_session(session)
+
+        effective = compute_auto_thresholds(frames, self.left_panel.current_thresholds())
+        self.left_panel.set_effective_thresholds_hint(effective)
+
+        cached_thumbs = load_session_thumbnails_from_cache(
+            self.paths.cache_dir,
+            session_id,
+            [f.id for f in frames if f.id is not None],
+        )
+        self.load_frames(frames, thumbnails=cached_thumbs)
+
+        lights = [f for f in frames if f.frame_type in ("LIGHT", "UNKNOWN")]
+        accepted = sum(1 for f in lights if f.status == "ACCEPTED")
+        rejected = sum(1 for f in lights if f.status == "REJECTED")
+        self.statusBar().showMessage(
+            f"Reloaded '{session.name}' from SQLite (no SEP re-run) — "
+            f"{len(lights)} lights ({accepted} accepted, {rejected} rejected)."
+        )
+        return True
+
+    def show_session_browser(self) -> None:
+        """Open the saved sessions browser dialog and reload the chosen session."""
+        dialog = SessionBrowserDialog(
+            self.db,
+            cache_dir=self.paths.cache_dir,
+            parent=self,
+        )
+        if dialog.exec() == SessionBrowserDialog.DialogCode.Accepted and dialog.selected_session_id is not None:
+            self.load_saved_session(dialog.selected_session_id)
+
+    def show_session_goals(self) -> None:
+        """Open the dedicated Session Goals & Progress horizontal bar chart window."""
+        dialog = SessionGoalsDialog(
+            db=self.db,
+            session=self._active_session,
+            frames=self._frames,
+            parent=self,
+        )
+        dialog.exec()
+
+    def show_about_dialog(self) -> None:
+        """Open the lightweight offline About & Disclaimer dialog."""
+        dialog = AboutDialog(self.paths, self.db, parent=self)
+        dialog.exec()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.request_cancel()
+            self._worker.wait(3000)
+        self.right_panel.wait_for_transfer(3000)
+        super().closeEvent(event)

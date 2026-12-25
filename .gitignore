@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# PyInstaller build outputs & release archives (keep tracked SkyCull.spec)
+build/
+dist/
+*.spec
+!SkyCull.spec
+*.zip
+
+# Runtime portable data directory (user sessions, DB, profiles, logs)
+data/
+
+# Local large test FITS fixtures (keep README.md tracked)
+test_samples/*.fits
+test_samples/*.fit
+test_samples/*.fts
+test_samples/*.xisf

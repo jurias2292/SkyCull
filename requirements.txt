@@ -1,0 +1,11 @@
+PySide6>=6.6
+pyqtgraph>=0.13.7
+astropy>=6.0
+numpy>=1.26
+# Source Extractor (sep): sep-pjw provides Python 3.12/3.13 wheels with the `sep` module API
+sep-pjw>=1.3; python_version >= "3.12"
+sep>=1.2; python_version < "3.12"
+
+# Development & packaging
+pytest>=8.0
+pyinstaller>=6.0
