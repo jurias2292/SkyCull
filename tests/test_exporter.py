@@ -526,25 +526,40 @@ def test_keep_original_filenames_rejected_filter_and_auto_sort_subfolders(tmp_pa
 
 
 def test_csv_export_includes_all_frames_and_session_night_summaries(tmp_path: Path) -> None:
+    from skycull.core.exporter import summary_csv_path_for
+
     frames = _sample_frames(tmp_path / "origin")
     session = SessionRecord(name="SH2-273 Session", target_name="SH2-273")
     csv_path = export_metrics_csv(frames, tmp_path / "exports" / "sh2_273.csv", session=session)
 
     assert csv_path.is_file()
     rows = list(csv.reader(csv_path.open("r", encoding="utf-8")))
-    # Header + 3 frames (2 accepted + 1 rejected)
+    # Strictly tabular: ONLY header + 3 frame rows (no non-numeric footer rows in main CSV!)
+    assert len(rows) == 4
     assert rows[0][0] == "file_name"
     assert "faint_cloud_score" in rows[0]
+    assert "quality_score" in rows[0]
+    assert "bg_noise_patchiness" in rows[0]
+    assert not any(r and r[0] == "SESSION_NIGHT_SUMMARY" for r in rows)
+
     frame_rows = rows[1:4]
     statuses = [r[rows[0].index("status")] for r in frame_rows]
     assert statuses == ["ACCEPTED", "ACCEPTED", "REJECTED"]
 
-    # Session night summary section present after blank separator
-    summary_markers = [i for i, r in enumerate(rows) if r and r[0] == "SESSION_NIGHT_SUMMARY"]
-    assert len(summary_markers) == 1
-    summary_header = rows[summary_markers[0] + 1]
-    summary_data = rows[summary_markers[0] + 2]
-    assert summary_header[0] == "obs_night"
+    # Every numeric column parses cleanly as float across all rows
+    for col in ("exposure_s", "gain", "star_count", "median_adu", "bg_rms", "fwhm_px", "faint_cloud_score"):
+        idx = rows[0].index(col)
+        for r in frame_rows:
+            if r[idx] != "":
+                float(r[idx])
+
+    # Companion *_summary.csv contains clean tabular per-night summary
+    sum_path = summary_csv_path_for(csv_path)
+    assert sum_path.is_file()
+    sum_rows = list(csv.reader(sum_path.open("r", encoding="utf-8")))
+    assert sum_rows[0][0] == "obs_night"
+    assert "median_quality_score" in sum_rows[0]
+    summary_data = sum_rows[1]
     assert summary_data[0] == "2026-12-22"
     assert summary_data[1] == "LP"
     assert summary_data[2] == "3"  # total_lights

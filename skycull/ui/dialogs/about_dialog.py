@@ -178,6 +178,16 @@ class AboutDialog(QDialog):
         upd_layout.addWidget(self.startup_update_chk)
         updates_box.setVisible(not self._require_acceptance)
 
+        credits_lbl = QLabel(
+            "Open-Source Libraries: Built with Python (PSF), PySide6 / Qt (LGPL v3), "
+            "SEP (LGPL v3 / BSD), Astropy (BSD-3-Clause), NumPy (BSD-3-Clause), "
+            "and pyqtgraph (MIT). See THIRD_PARTY_LICENSES.md for details."
+        )
+        credits_lbl.setProperty("role", "muted")
+        credits_lbl.setWordWrap(True)
+        credits_lbl.setVisible(not self._require_acceptance)
+        self.credits_lbl = credits_lbl
+
         btn_row = QHBoxLayout()
         btn_row.addWidget(self.ack_status_lbl)
         btn_row.addStretch(1)
@@ -206,6 +216,7 @@ class AboutDialog(QDialog):
         layout.addWidget(disclaimer_box)
         layout.addWidget(self.ack_checkbox)
         layout.addWidget(updates_box)
+        layout.addWidget(self.credits_lbl)
         layout.addLayout(btn_row)
 
     def _on_startup_update_toggled(self, checked: bool) -> None:

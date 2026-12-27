@@ -159,7 +159,7 @@ def test_carousel_rejection_reason_banners_priority_counts_and_tooltips(qapp: QA
     assert "Light Clouds" in card.reason_badge.toolTip()
     assert card.elongated_badge.isHidden() is True
 
-    # Accepted frame with mild elongation still shows subtle top-right Elongated warning, not reason_badge
+    # Accepted frame (even with mild elongation) must NOT display any yellow banner on carousel
     f_acc_elong = FrameRecord(
         id=6,
         file_name="Light_06.fit",
@@ -170,7 +170,7 @@ def test_carousel_rejection_reason_banners_priority_counts_and_tooltips(qapp: QA
     card_acc = FilmstripCard(f_acc_elong, frame_id=6)
     assert card_acc.badge.text() == "ACCEPT"
     assert card_acc.reason_badge.isHidden() is True
-    assert card_acc.elongated_badge.isHidden() is False
+    assert card_acc.elongated_badge.isHidden() is True
 
 
 def test_staging_queue_appends_deduplicates_expands_and_removes_individually(

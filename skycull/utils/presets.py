@@ -32,6 +32,7 @@ class ThresholdPreset:
     max_faint_cloud: float = 1.2
     sigma_multiplier: float = 2.5
     drift_compensation: bool = False
+    reject_satellite_trails: bool = False
     description: str = ""
 
     def to_threshold_config(self) -> ThresholdConfig:
@@ -44,6 +45,7 @@ class ThresholdPreset:
             max_faint_cloud=self.max_faint_cloud,
             sigma_multiplier=self.sigma_multiplier,
             drift_compensation=self.drift_compensation,
+            reject_satellite_trails=self.reject_satellite_trails,
         )
 
     @classmethod
@@ -63,6 +65,7 @@ class ThresholdPreset:
             max_faint_cloud=float(config.max_faint_cloud),
             sigma_multiplier=float(config.sigma_multiplier),
             drift_compensation=bool(config.drift_compensation),
+            reject_satellite_trails=bool(config.reject_satellite_trails),
             description=description,
         )
 
@@ -81,6 +84,7 @@ class ThresholdPreset:
             max_faint_cloud=float(data.get("max_faint_cloud", 1.2)),
             sigma_multiplier=float(data.get("sigma_multiplier", 2.5)),
             drift_compensation=bool(data.get("drift_compensation", False)),
+            reject_satellite_trails=bool(data.get("reject_satellite_trails", False)),
             description=str(data.get("description", "")),
         )
 

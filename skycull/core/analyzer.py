@@ -6,7 +6,9 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import math
 from pathlib import Path
+import re
 import threading
 
 import numpy as np
@@ -16,8 +18,19 @@ from skycull.core.fits_parser import extract_luminance, load_fits_frame
 from skycull.core.models import EffectiveThresholds, FrameRecord, ThresholdConfig
 
 OBSTRUCTION_PEAK_EXCESS_SIGMA = 2.5
+DEFAULT_MOSAIC_CLUSTER_RADIUS_DEG = 0.45
+MOSAIC_FOV_FRACTION = 0.35  # 35% of shorter FOV: absorbs EQMODE=0 re-centers & multi-night dithers without over-splitting
 _SEP_PIXSTACK_LOCK = threading.Lock()
 _SEP_PIXSTACK_CURRENT = 0
+
+_PANEL_WORD_RE = re.compile(
+    r"(?:^|[\s_\-/\\])(?:panel|pane)[\s_\-]?0*(\d{1,2})(?=$|[\s_\-./\\])",
+    re.IGNORECASE,
+)
+_PANEL_SHORT_RE = re.compile(
+    r"(?:^|[\s_\-/\\])p0*(\d{1,2})(?=$|[\s_\-./\\])",
+    re.IGNORECASE,
+)
 
 
 def _ensure_sep_pixstack(needed: int) -> None:
@@ -41,35 +54,303 @@ def _utc_now_iso() -> str:
 
 @dataclass(slots=True)
 class RawFrameMetrics:
-    """Single-frame photometric, background-uniformity, and star-profile measurements from SEP."""
+    """Single-frame photometric, background-uniformity, star-profile, and trail measurements."""
 
     star_count: int
     median_adu: float
     bg_rms: float
     bg_spatial_std: float
     bg_peak_sigma: float
+    bg_noise_patchiness: float
     fwhm_px: float | None
     hfr_px: float | None
     eccentricity: float | None
     analyzed_at: str
+    has_satellite_trail: bool = False
+
+
+def format_target_with_panel(frame: FrameRecord) -> str:
+    """Return ``'M 31 — Panel 1'`` for multi-panel frames, or unchanged ``target_name`` for single-panel."""
+    target = (frame.target_name or "").strip()
+    panel = (frame.mosaic_panel or "").strip()
+    if target and panel:
+        return f"{target} — {panel}"
+    return target or panel
 
 
 def format_filter_exposure_group(frame: FrameRecord) -> str:
-    """Return a concise human label for a frame's ``(FILTER, EXPTIME)`` group (e.g. ``L 30s``, ``Ha 180s``)."""
+    """Return a concise label for a frame's ``(Panel, FILTER, EXPTIME)`` group."""
     flt = (frame.filter_name or "").strip() or "NoFilter"
     if frame.exposure_s is not None and np.isfinite(frame.exposure_s):
         exp_int = int(round(float(frame.exposure_s)))
-        return f"{flt} {exp_int}s"
-    return flt
+        base = f"{flt} {exp_int}s"
+    else:
+        base = flt
+    panel = (frame.mosaic_panel or "").strip()
+    if panel:
+        return f"{panel} · {base}"
+    return base
 
 
-def _frame_group_key(frame: FrameRecord) -> tuple[str, str, int]:
-    """Group key isolating distinct targets, filters, and integer-rounded exposure lengths."""
+def _frame_group_key(frame: FrameRecord) -> tuple[str, str, str, int]:
+    """Group key isolating distinct targets, mosaic panels, filters, and integer-rounded exposures."""
     return (
         (frame.target_name or "").strip().upper(),
+        (frame.mosaic_panel or "").strip().upper(),
         (frame.filter_name or "").strip().upper(),
         int(round(float(frame.exposure_s or 0.0))),
     )
+
+
+def angular_separation_deg(ra1_deg: float, dec1_deg: float, ra2_deg: float, dec2_deg: float) -> float:
+    """Exact great-circle angular separation in degrees (handles RA 0°/360° wrap and cos(DEC))."""
+    ra1 = math.radians(ra1_deg)
+    dec1 = math.radians(dec1_deg)
+    ra2 = math.radians(ra2_deg)
+    dec2 = math.radians(dec2_deg)
+    ddec = dec2 - dec1
+    dra = ra2 - ra1
+    sin_ddec = math.sin(ddec * 0.5)
+    sin_dra = math.sin(dra * 0.5)
+    a = sin_ddec * sin_ddec + math.cos(dec1) * math.cos(dec2) * sin_dra * sin_dra
+    return math.degrees(2.0 * math.asin(min(1.0, math.sqrt(max(0.0, a)))))
+
+
+def _radec_to_unit_vec(ra_deg: float, dec_deg: float) -> tuple[float, float, float]:
+    ra = math.radians(ra_deg)
+    dec = math.radians(dec_deg)
+    cdec = math.cos(dec)
+    return (cdec * math.cos(ra), cdec * math.sin(ra), math.sin(dec))
+
+
+def _unit_vec_to_radec(vx: float, vy: float, vz: float) -> tuple[float, float]:
+    norm = math.sqrt(vx * vx + vy * vy + vz * vz)
+    if norm <= 1e-12:
+        return (0.0, 0.0)
+    x, y, z = vx / norm, vy / norm, max(-1.0, min(1.0, vz / norm))
+    ra = math.degrees(math.atan2(y, x)) % 360.0
+    dec = math.degrees(math.asin(z))
+    return (ra, dec)
+
+
+def _extract_fallback_panel_tag(frame: FrameRecord) -> str:
+    """Fallback panel tag parser (header PANEL/MOSAIC, filename, or parent folder) when RA/DEC absent."""
+    candidates: list[str] = []
+    if frame.mosaic_panel:
+        candidates.append(frame.mosaic_panel)
+    if frame.file_name:
+        candidates.append(Path(frame.file_name).stem)
+    if frame.file_path:
+        p = Path(frame.file_path)
+        candidates.append(p.stem)
+        if p.parent.name:
+            candidates.append(p.parent.name)
+        if p.parent.parent.name:
+            candidates.append(p.parent.parent.name)
+
+    for text in candidates:
+        m = _PANEL_WORD_RE.search(text) or _PANEL_SHORT_RE.search(text)
+        if m:
+            num = int(m.group(1))
+            if num >= 1:
+                return f"Panel {num}"
+    return ""
+
+
+def _compute_cluster_radius_deg(group: Sequence[FrameRecord]) -> tuple[float, float]:
+    """Return ``(cluster_radius_deg, shorter_fov_deg)`` for FOV-aware mosaic clustering."""
+    shorter_fovs: list[float] = []
+    for f in group:
+        if (
+            f.fov_w_deg is not None
+            and f.fov_h_deg is not None
+            and f.fov_w_deg > 0.0
+            and f.fov_h_deg > 0.0
+        ):
+            shorter_fovs.append(min(float(f.fov_w_deg), float(f.fov_h_deg)))
+    if not shorter_fovs:
+        return DEFAULT_MOSAIC_CLUSTER_RADIUS_DEG, DEFAULT_MOSAIC_CLUSTER_RADIUS_DEG / MOSAIC_FOV_FRACTION
+    shorter_med = float(np.median(np.array(shorter_fovs, dtype=np.float64)))
+    radius = max(0.05, round(shorter_med * MOSAIC_FOV_FRACTION, 5))
+    return radius, shorter_med
+
+
+def _recompute_cluster_center(members: Sequence[FrameRecord]) -> tuple[float, float]:
+    sx = sy = sz = 0.0
+    for f in members:
+        vx, vy, vz = _radec_to_unit_vec(float(f.ra_deg or 0.0), float(f.dec_deg or 0.0))
+        sx += vx
+        sy += vy
+        sz += vz
+    return _unit_vec_to_radec(sx, sy, sz)
+
+
+def assign_mosaic_panels(frames: Sequence[FrameRecord]) -> dict[str, int]:
+    """Cluster LIGHT frames into stable mosaic panels in-place using FOV-aware RA/DEC clustering.
+
+    1. Coordinates-first: clusters frames within ~35% of the shorter FOV dimension
+       (defaulting to ~0.45° when FOV metadata is absent), then iteratively merges
+       overlapping multi-night clusters (centroids within 1.25× radius) and absorbs
+       tiny stray slew/re-center fragments into their nearest panel so normal dithers
+       and EQMODE=0 pointing variations never fracture into dozens of unstable panels.
+    2. Fallback only when coordinates are absent: parses filename / subfolder / header tags
+       (e.g. ``Panel_1``, ``P2``).
+    3. Clean single-panel behavior: if only 1 spatial cluster (or <=1 fallback tag) exists for
+       a target, ``mosaic_panel`` is set to ``''`` so single-panel targets stay unchanged.
+    """
+    lights = [f for f in frames if f.frame_type in ("LIGHT", "UNKNOWN")]
+    if not lights:
+        return {}
+
+    raw_fallback_tags = {id(f): _extract_fallback_panel_tag(f) for f in lights}
+
+    by_target: dict[str, list[FrameRecord]] = defaultdict(list)
+    for f in lights:
+        by_target[(f.target_name or "").strip().upper()].append(f)
+
+    multi_panel_targets: dict[str, int] = {}
+
+    for _tgt_key, group in by_target.items():
+        coord_frames = [
+            f
+            for f in group
+            if f.ra_deg is not None
+            and f.dec_deg is not None
+            and np.isfinite(f.ra_deg)
+            and np.isfinite(f.dec_deg)
+        ]
+
+        if coord_frames:
+            radius_deg, shorter_fov_deg = _compute_cluster_radius_deg(coord_frames)
+            ordered = sorted(coord_frames, key=_chronological_sort_key)
+
+            # Pass 1: spherical-centroid clustering
+            clusters: list[dict[str, object]] = []
+            for frame in ordered:
+                vx, vy, vz = _radec_to_unit_vec(float(frame.ra_deg), float(frame.dec_deg))
+                best_idx = -1
+                best_sep = float("inf")
+                for c_idx, cl in enumerate(clusters):
+                    c_ra, c_dec = cl["center"]  # type: ignore[misc]
+                    sep = angular_separation_deg(float(frame.ra_deg), float(frame.dec_deg), c_ra, c_dec)
+                    if sep <= radius_deg and sep < best_sep:
+                        best_sep = sep
+                        best_idx = c_idx
+                if best_idx >= 0:
+                    cl = clusters[best_idx]
+                    cl["frames"].append(frame)  # type: ignore[attr-defined]
+                    sx, sy, sz = cl["vec_sum"]  # type: ignore[misc]
+                    ns = (sx + vx, sy + vy, sz + vz)
+                    cl["vec_sum"] = ns
+                    cl["center"] = _unit_vec_to_radec(*ns)
+                else:
+                    clusters.append(
+                        {
+                            "frames": [frame],
+                            "vec_sum": (vx, vy, vz),
+                            "center": (float(frame.ra_deg), float(frame.dec_deg)),
+                        }
+                    )
+
+            # Pass 2: iteratively merge overlapping multi-night clusters whose centroids lie
+            # within 1.25x clustering radius (absorbs EQMODE=0 & cross-night re-center drift)
+            merge_dist_deg = max(radius_deg * 1.25, shorter_fov_deg * 0.45)
+            grouped_members: list[list[FrameRecord]] = [list(cl["frames"]) for cl in clusters]  # type: ignore[arg-type]
+            while len(grouped_members) >= 2:
+                centers = [_recompute_cluster_center(m) for m in grouped_members]
+                best_pair: tuple[int, int] | None = None
+                best_sep = float("inf")
+                for i in range(len(centers)):
+                    for j in range(i + 1, len(centers)):
+                        sep = angular_separation_deg(
+                            centers[i][0], centers[i][1], centers[j][0], centers[j][1]
+                        )
+                        if sep <= merge_dist_deg and sep < best_sep:
+                            best_sep = sep
+                            best_pair = (i, j)
+                if best_pair is None:
+                    break
+                i, j = best_pair
+                grouped_members[i].extend(grouped_members[j])
+                grouped_members.pop(j)
+
+            # Pass 3: absorb tiny stray fragments (e.g. slew/re-center outliers) into nearest panel
+            # so no panel is left with too few frames for a stable relative baseline.
+            min_panel_size = max(2, min(10, int(len(coord_frames) * 0.03)))
+            absorb_limit_deg = max(merge_dist_deg * 1.5, shorter_fov_deg * 1.05)
+            if len(grouped_members) >= 2 and len(coord_frames) >= 12:
+                while len(grouped_members) >= 2:
+                    smallest_idx = min(range(len(grouped_members)), key=lambda idx: len(grouped_members[idx]))
+                    if len(grouped_members[smallest_idx]) >= min_panel_size:
+                        break
+                    centers = [_recompute_cluster_center(m) for m in grouped_members]
+                    src_c = centers[smallest_idx]
+                    nearest_idx = min(
+                        (idx for idx in range(len(centers)) if idx != smallest_idx),
+                        key=lambda idx: angular_separation_deg(
+                            src_c[0], src_c[1], centers[idx][0], centers[idx][1]
+                        ),
+                    )
+                    nearest_sep = angular_separation_deg(
+                        src_c[0], src_c[1], centers[nearest_idx][0], centers[nearest_idx][1]
+                    )
+                    if nearest_sep > absorb_limit_deg:
+                        break
+                    grouped_members[nearest_idx].extend(grouped_members[smallest_idx])
+                    grouped_members.pop(smallest_idx)
+
+            # Pass 4: reassign every frame to its nearest final panel centroid
+            if len(grouped_members) >= 2:
+                centers = [_recompute_cluster_center(m) for m in grouped_members]
+                refined: list[list[FrameRecord]] = [[] for _ in centers]
+                for frame in ordered:
+                    best_idx = min(
+                        range(len(centers)),
+                        key=lambda i: angular_separation_deg(
+                            float(frame.ra_deg),
+                            float(frame.dec_deg),
+                            centers[i][0],
+                            centers[i][1],
+                        ),
+                    )
+                    refined[best_idx].append(frame)
+                non_empty = [r for r in refined if r]
+            else:
+                non_empty = grouped_members
+
+            if len(non_empty) <= 1:
+                for f in group:
+                    f.mosaic_panel = ""
+            else:
+                non_empty.sort(key=lambda members: min(_chronological_sort_key(m) for m in members))
+                assigned_ids: set[int] = set()
+                for panel_num, members in enumerate(non_empty, start=1):
+                    label = f"Panel {panel_num}"
+                    for m in members:
+                        m.mosaic_panel = label
+                        assigned_ids.add(id(m))
+                for f in group:
+                    if id(f) not in assigned_ids:
+                        f.mosaic_panel = raw_fallback_tags.get(id(f), "")
+                display_tgt = next((f.target_name for f in group if f.target_name), _tgt_key)
+                multi_panel_targets[display_tgt] = len(non_empty)
+            continue
+
+        # Fallback ONLY when coordinates are absent across the group
+        distinct_tags = sorted(
+            {raw_fallback_tags[id(f)] for f in group if raw_fallback_tags[id(f)]},
+            key=lambda s: (int(re.search(r"\d+", s).group(0)) if re.search(r"\d+", s) else 999, s),
+        )
+        if len(distinct_tags) >= 2:
+            for f in group:
+                f.mosaic_panel = raw_fallback_tags[id(f)]
+            display_tgt = next((f.target_name for f in group if f.target_name), _tgt_key)
+            multi_panel_targets[display_tgt] = len(distinct_tags)
+        else:
+            for f in group:
+                f.mosaic_panel = ""
+
+    return multi_panel_targets
 
 
 def _chronological_sort_key(frame: FrameRecord) -> tuple[str, str]:
@@ -80,32 +361,218 @@ def _chronological_sort_key(frame: FrameRecord) -> tuple[str, str]:
 def _compute_rolling_median_baselines(
     group: Sequence[FrameRecord],
     window: int = 9,
-) -> tuple[dict[int, float], dict[int, float]]:
-    """Compute local rolling median baselines for ``median_adu`` and ``bg_rms`` in chronological order.
+) -> tuple[dict[int, float], dict[int, float], dict[int, float]]:
+    """Compute smooth per-night clear-sky time-series trendlines for median, RMS, and star count.
 
-    Returns ``(local_med_by_idx, local_rms_by_idx)`` keyed by each frame's index in ``group``.
+    Evaluates each observing night independently in chronological ``DATE-OBS`` order so
+    gradual light-pollution dome, moonrise, or altitude extinction drift follows a smooth
+    local clear-sky floor (lower-60% trimmed median, smoothed across neighbors) while
+    sudden passing clouds remain sharply above the trendline.
+
+    Returns ``(trend_med_by_idx, trend_rms_by_idx, trend_stars_by_idx)``.
     """
     n = len(group)
     if n == 0:
-        return {}, {}
+        return {}, {}, {}
 
-    order = sorted(range(n), key=lambda i: _chronological_sort_key(group[i]))
-    meds_sorted = np.array([float(group[i].median_adu or 0.0) for i in order], dtype=np.float64)
-    rms_sorted = np.array([float(group[i].bg_rms or 0.0) for i in order], dtype=np.float64)
+    # Partition chronologically within each observing night so multi-night baselines never jump
+    by_night: dict[str, list[int]] = defaultdict(list)
+    for orig_idx, frame in enumerate(group):
+        night_key = (frame.obs_night or "").strip() or (frame.date_obs[:10] if frame.date_obs else "UNKNOWN")
+        by_night[night_key].append(orig_idx)
 
-    win = max(3, int(window))
-    if win % 2 == 0:
-        win += 1
-    half = win // 2
+    trend_med_by_idx: dict[int, float] = {}
+    trend_rms_by_idx: dict[int, float] = {}
+    trend_stars_by_idx: dict[int, float] = {}
 
-    local_med_by_idx: dict[int, float] = {}
-    local_rms_by_idx: dict[int, float] = {}
-    for pos, orig_idx in enumerate(order):
-        lo = max(0, pos - half)
-        hi = min(n, pos + half + 1)
-        local_med_by_idx[orig_idx] = float(np.median(meds_sorted[lo:hi]))
-        local_rms_by_idx[orig_idx] = float(np.median(rms_sorted[lo:hi]))
-    return local_med_by_idx, local_rms_by_idx
+    for _night, indices in by_night.items():
+        order = sorted(indices, key=lambda i: _chronological_sort_key(group[i]))
+        m = len(order)
+        meds = np.array([float(group[i].median_adu or 0.0) for i in order], dtype=np.float64)
+        rms = np.array([float(group[i].bg_rms or 0.0) for i in order], dtype=np.float64)
+        stars = np.array([float(group[i].star_count or 0) for i in order], dtype=np.float64)
+
+        # Adaptive odd window wide enough to resist short passing-cloud bursts while tracking slow drift
+        base_win = max(5, int(window))
+        win = max(base_win, min(31, (m // 4) | 1))
+        if win % 2 == 0:
+            win += 1
+        half = win // 2
+
+        raw_med = np.empty(m, dtype=np.float64)
+        raw_rms = np.empty(m, dtype=np.float64)
+        raw_stars = np.empty(m, dtype=np.float64)
+
+        for pos in range(m):
+            lo = max(0, pos - half)
+            hi = min(m, pos + half + 1)
+            seg_med = np.sort(meds[lo:hi])
+            seg_rms = np.sort(rms[lo:hi])
+            seg_stars = np.sort(stars[lo:hi])
+
+            # Clear-sky lower 60% floor for sky median/RMS ignores upward cloud spikes
+            keep_low = max(1, int(math.ceil(len(seg_med) * 0.60)))
+            raw_med[pos] = float(np.median(seg_med[:keep_low]))
+            raw_rms[pos] = float(np.median(seg_rms[:keep_low]))
+
+            # Upper 60% clear-sky ceiling for star count tracks gradual airmass/extinction
+            keep_hi = max(1, int(math.ceil(len(seg_stars) * 0.60)))
+            raw_stars[pos] = float(np.median(seg_stars[-keep_hi:]))
+
+        # Second-pass smooth median filter produces a clean local trendline
+        smooth_half = max(1, min(3, m // 6))
+        for pos, orig_idx in enumerate(order):
+            lo = max(0, pos - smooth_half)
+            hi = min(m, pos + smooth_half + 1)
+            trend_med_by_idx[orig_idx] = float(np.median(raw_med[lo:hi]))
+            trend_rms_by_idx[orig_idx] = float(np.median(raw_rms[lo:hi]))
+            trend_stars_by_idx[orig_idx] = float(np.median(raw_stars[lo:hi]))
+
+    return trend_med_by_idx, trend_rms_by_idx, trend_stars_by_idx
+
+
+def _box_mean_2d(mask: np.ndarray, radius: int = 2) -> np.ndarray:
+    """Fast O(H*W) 2D box mean via integral image (no SciPy/OpenCV dependency)."""
+    h, w = mask.shape
+    pad = radius
+    padded = np.pad(mask.astype(np.float32), ((pad, pad), (pad, pad)), mode="edge")
+    cs = np.zeros((padded.shape[0] + 1, padded.shape[1] + 1), dtype=np.float32)
+    cs[1:, 1:] = np.cumsum(np.cumsum(padded, axis=0), axis=1)
+    k = 2 * pad + 1
+    sums = cs[k : k + h, k : k + w] - cs[0:h, k : k + w] - cs[k : k + h, 0:w] + cs[0:h, 0:w]
+    return sums / float(k * k)
+
+
+def detect_satellite_trail(data_sub: np.ndarray, bg_rms: float) -> bool:
+    """Fast, offline pure-NumPy linear ridge / Hough detector for satellite & airplane trails.
+
+    Operates on the SEP background-subtracted luminance array:
+      1. Block-max downsamples to <=320px so thin 1px streaks remain intact.
+      2. Filters out solid bright blobs (galaxy cores like M31/M42) via 5x5 local fill density.
+      3. Runs a vectorized 90-angle Hough transform to find the strongest straight-line candidate.
+      4. Verifies continuity (>=25% of shorter frame side, >=55% fill) AND thin-ridge profile
+         (center SNR >= 3.5 while BOTH perpendicular flanks ±5px stay near background < 2.2),
+         preventing false positives from stars, galaxy arms, clouds, or wide roof beams.
+    """
+    h, w = data_sub.shape
+    if h < 48 or w < 48 or not np.isfinite(bg_rms) or bg_rms <= 1e-6:
+        return False
+
+    step = max(1, int(math.ceil(max(h, w) / 320.0)))
+    h_trim = (h // step) * step
+    w_trim = (w // step) * step
+    if h_trim < 48 or w_trim < 48:
+        return False
+
+    if step > 1:
+        ds = data_sub[:h_trim, :w_trim].reshape(h_trim // step, step, w_trim // step, step).max(axis=(1, 3))
+    else:
+        ds = data_sub
+
+    hd, wd = ds.shape
+    min_dim = min(hd, wd)
+    if min_dim < 40:
+        return False
+
+    snr = ds / float(bg_rms)
+    bright = snr >= 3.5
+
+    # Strip extended solid blobs (bright galaxy cores, dense nebula knots) while keeping thin streaks
+    density = _box_mean_2d(bright, radius=2)
+    thin = bright & (density <= 0.62)
+
+    min_span_px = max(22.0, 0.25 * float(min_dim))
+    if int(thin.sum()) < int(min_span_px * 0.5):
+        return False
+
+    ys, xs = np.nonzero(thin)
+    if ys.size > 3500:
+        # Keep highest-SNR candidate pixels so runtime stays bounded (<10ms) even on noisy frames
+        vals = snr[ys, xs]
+        top_idx = np.argpartition(vals, -3500)[-3500:]
+        ys = ys[top_idx]
+        xs = xs[top_idx]
+
+    xs_f = xs.astype(np.float32)
+    ys_f = ys.astype(np.float32)
+
+    # Vectorized Hough transform: 90 angles (2° step), 2px rho quantization
+    thetas = np.linspace(0.0, math.pi, 90, endpoint=False, dtype=np.float32)
+    cos_t = np.cos(thetas)
+    sin_t = np.sin(thetas)
+    diag = int(math.ceil(math.hypot(hd, wd))) + 2
+    rho_bins = diag + 2  # bin width = 2.0 px, offset by +diag
+    rho_mat = xs_f[:, None] * cos_t[None, :] + ys_f[:, None] * sin_t[None, :]
+    bin_mat = np.clip(((rho_mat + float(diag)) * 0.5).astype(np.int32), 0, rho_bins - 1)
+
+    best_votes = 0
+    best_angle_idx = -1
+    best_rho_bin = -1
+    for a_idx in range(len(thetas)):
+        counts = np.bincount(bin_mat[:, a_idx], minlength=rho_bins)
+        peak_bin = int(np.argmax(counts))
+        peak_val = int(counts[peak_bin])
+        if peak_val > best_votes:
+            best_votes = peak_val
+            best_angle_idx = a_idx
+            best_rho_bin = peak_bin
+
+    if best_votes < int(min_span_px * 0.45):
+        return False
+
+    # Project all inlier pixels along the candidate line and verify a continuous straight streak
+    ct = float(cos_t[best_angle_idx])
+    st = float(sin_t[best_angle_idx])
+    peak_rho = best_rho_bin * 2.0 - float(diag) + 1.0
+    inliers = np.abs(rho_mat[:, best_angle_idx] - peak_rho) <= 2.2
+    if int(inliers.sum()) < int(min_span_px * 0.45):
+        return False
+
+    t_vals = np.sort(-xs_f[inliers] * st + ys_f[inliers] * ct)
+    # Find longest contiguous run along t (allowing tiny gaps <= 6px from dead pixels / crossing stars)
+    gaps = np.diff(t_vals)
+    split_indices = np.nonzero(gaps > 6.0)[0] + 1
+    segments = np.split(t_vals, split_indices)
+    longest_seg = max(segments, key=lambda seg: float(seg[-1] - seg[0]) if seg.size > 1 else 0.0)
+    if longest_seg.size < 12:
+        return False
+
+    seg_len = float(longest_seg[-1] - longest_seg[0])
+    if seg_len < min_span_px:
+        return False
+
+    # Verify fill ratio along the longest continuous segment (eliminates coincidental star alignments)
+    buckets = np.unique(np.floor((longest_seg - longest_seg[0]) / 2.0).astype(np.int32))
+    expected_buckets = max(1.0, seg_len / 2.0)
+    fill_ratio = float(buckets.size) / expected_buckets
+    if fill_ratio < 0.52:
+        return False
+
+    # Verify thin-ridge cross-section: center line bright while BOTH flanks ±5px stay near background
+    n_samples = max(24, int(seg_len))
+    t_grid = np.linspace(float(longest_seg[0]), float(longest_seg[-1]), n_samples, dtype=np.float32)
+
+    def _sample_median_snr(rho_offset: float) -> float:
+        r_val = peak_rho + rho_offset
+        sx = np.rint(r_val * ct - t_grid * st).astype(np.int32)
+        sy = np.rint(r_val * st + t_grid * ct).astype(np.int32)
+        valid = (sx >= 0) & (sx < wd) & (sy >= 0) & (sy < hd)
+        if int(valid.sum()) < 10:
+            return 0.0
+        return float(np.median(snr[sy[valid], sx[valid]]))
+
+    center_snr = max(_sample_median_snr(0.0), _sample_median_snr(-0.7), _sample_median_snr(0.7))
+    left_snr = _sample_median_snr(-5.0)
+    right_snr = _sample_median_snr(5.0)
+
+    if center_snr < 3.5:
+        return False
+    # Must be a narrow ridge dark on BOTH sides (rejects galaxy cores, clouds, and step-edge roof beams)
+    if left_snr >= 2.2 or right_snr >= 2.2:
+        return False
+    if (center_snr - max(left_snr, right_snr)) < 2.0:
+        return False
+    return True
 
 
 def analyze_image_array(
@@ -122,11 +589,20 @@ def analyze_image_array(
 
     bkg = sep.Background(lum, bw=bw, bh=bh, fw=3, fh=3)
     bkg_map = bkg.back()
+    rms_map = bkg.rms()
     data_sub = np.ascontiguousarray(lum - bkg_map, dtype=np.float32)
 
     median_adu = float(bkg.globalback)
     bg_rms = float(bkg.globalrms)
     bg_spatial_std = float(np.std(bkg_map))
+
+    # Localized background noise variance / patchiness: compares 95th vs 20th percentile
+    # of the 2D local RMS noise map relative to median RMS to catch wispy cloud edges
+    # and post-obstruction noisy/patchy patches even when global median ADU barely shifts.
+    rms_p50 = float(np.median(rms_map))
+    rms_p95 = float(np.percentile(rms_map, 95.0))
+    rms_p20 = float(np.percentile(rms_map, 20.0))
+    bg_noise_patchiness = max(0.0, (rms_p95 - rms_p20) / max(rms_p50, 1e-5))
 
     # Measure localized background peak deviation on the outer 15% border ring so
     # obstructions (roof beams, trees, patchy cloud bands) are caught immediately on entry
@@ -201,16 +677,20 @@ def analyze_image_array(
         ecc = np.sqrt(np.clip(1.0 - ratio * ratio, 0.0, 1.0))
         eccentricity = round(float(np.median(ecc)), 3)
 
+    has_trail = detect_satellite_trail(data_sub, bg_rms)
+
     return RawFrameMetrics(
         star_count=star_count,
         median_adu=round(median_adu, 2),
         bg_rms=round(bg_rms, 3),
         bg_spatial_std=round(bg_spatial_std, 3),
         bg_peak_sigma=round(bg_peak_sigma, 3),
+        bg_noise_patchiness=round(bg_noise_patchiness, 4),
         fwhm_px=fwhm_px,
         hfr_px=hfr_px,
         eccentricity=eccentricity,
         analyzed_at=_utc_now_iso(),
+        has_satellite_trail=has_trail,
     )
 
 
@@ -255,6 +735,11 @@ def analyze_fits_file(
         rotator_deg=header.rotator_deg,
         focus_pos=header.focus_pos,
         binning=header.binning,
+        ra_deg=header.ra_deg,
+        dec_deg=header.dec_deg,
+        fov_w_deg=header.fov_w_deg,
+        fov_h_deg=header.fov_h_deg,
+        mosaic_panel=header.header_panel,
         status="PENDING",
     )
 
@@ -275,9 +760,11 @@ def analyze_fits_file(
         record.bg_rms = metrics.bg_rms
         record.bg_spatial_std = metrics.bg_spatial_std
         record.bg_peak_sigma = metrics.bg_peak_sigma
+        record.bg_noise_patchiness = metrics.bg_noise_patchiness
         record.fwhm_px = metrics.fwhm_px
         record.hfr_px = metrics.hfr_px
         record.eccentricity = metrics.eccentricity
+        record.has_satellite_trail = metrics.has_satellite_trail
         record.analyzed_at = metrics.analyzed_at
     else:
         # Calibration frames (FLAT/DARK/BIAS): fast stats only, never culled by star count
@@ -296,7 +783,7 @@ def analyze_fits_file(
 
 
 def _partition_light_groups(frames: Sequence[FrameRecord]) -> list[list[FrameRecord]]:
-    """Group analyzed LIGHT frames by ``(target_name, filter_name, round(exposure_s))``."""
+    """Group analyzed LIGHT frames by ``(target_name, mosaic_panel, filter_name, round(exposure_s))``."""
     analyzed_lights = [
         f
         for f in frames
@@ -308,7 +795,7 @@ def _partition_light_groups(frames: Sequence[FrameRecord]) -> list[list[FrameRec
     if not analyzed_lights:
         return []
 
-    subgroups: dict[tuple[str, str, int], list[FrameRecord]] = defaultdict(list)
+    subgroups: dict[tuple[str, str, str, int], list[FrameRecord]] = defaultdict(list)
     for frame in analyzed_lights:
         subgroups[_frame_group_key(frame)].append(frame)
 
@@ -323,13 +810,12 @@ def compute_relative_cloud_scores(
 ) -> None:
     """Compute relative faint-cloud & localized-obstruction scores across LIGHT frames in-place.
 
-    Each frame is compared against the best-quartile reference frames within its
-    ``(target_name, filter_name, round(exposure_s))`` subgroup so distinct objects,
-    filters, or exposure times never contaminate each other. When ``drift_compensation=True``,
-    background median and RMS ratios are measured relative to a chronological local rolling
-    median baseline (default 9 neighbors) so gradual sky-brightness drift as a target rises
-    or sets does not trigger false faint-cloud scores while sudden cloud spikes still do.
+    Automatically assigns FOV-aware mosaic panels (when multiple spatial pointings exist)
+    before comparing each frame against the best-quartile reference frames within its
+    ``(target_name, mosaic_panel, filter_name, round(exposure_s))`` subgroup so bright
+    galactic cores never contaminate faint outer-disk panels.
     """
+    assign_mosaic_panels(frames)
     for group in _partition_light_groups(frames):
         stars_arr = np.array([float(f.star_count or 0) for f in group], dtype=np.float64)
         med_arr = np.array([float(f.median_adu or 0.0) for f in group], dtype=np.float64)
@@ -355,20 +841,22 @@ def compute_relative_cloud_scores(
 
         local_med_map: dict[int, float] = {}
         local_rms_map: dict[int, float] = {}
+        local_stars_map: dict[int, float] = {}
         if drift_compensation and len(group) >= 3:
-            local_med_map, local_rms_map = _compute_rolling_median_baselines(
+            local_med_map, local_rms_map, local_stars_map = _compute_rolling_median_baselines(
                 group, window=drift_window
             )
 
         for idx, (frame, s_val, p_val) in enumerate(zip(group, spatial_vals, peak_vals)):
             base_med = local_med_map.get(idx, ref_med) if drift_compensation else ref_med
             base_rms = local_rms_map.get(idx, ref_rms) if drift_compensation else ref_rms
+            base_stars = local_stars_map.get(idx, ref_stars) if drift_compensation else ref_stars
 
             med_ratio = max(0.0, (float(frame.median_adu or 0.0) - base_med) / max(base_med, 1.0))
             rms_ratio = max(0.0, (float(frame.bg_rms or 0.0) - base_rms) / max(base_rms, 1.0))
             star_drop = (
-                max(0.0, (ref_stars - float(frame.star_count or 0)) / max(ref_stars, 1.0))
-                if ref_stars > 0
+                max(0.0, (base_stars - float(frame.star_count or 0)) / max(base_stars, 1.0))
+                if base_stars > 0
                 else 0.0
             )
             spatial_ratio = (
@@ -386,6 +874,93 @@ def compute_relative_cloud_scores(
                 + 0.35 * min(peak_excess, 15.0)
             )
             frame.faint_cloud_score = round(float(score), 2)
+
+    compute_quality_scores(frames)
+
+
+def compute_quality_scores(frames: Sequence[FrameRecord]) -> None:
+    """Compute a continuous 0-100 weighted ``quality_score`` per LIGHT group in-place.
+
+    Combines normalized star count (30%), FWHM/HFR sharpness (30%), star roundness /
+    eccentricity (20%), and faint-cloud sky clarity (20%) so users can rank or weight
+    accepted sub-frames from best to worst without harsher binary rejections.
+    """
+    for group in _partition_light_groups(frames):
+        stars_arr = np.array([float(f.star_count or 0) for f in group], dtype=np.float64)
+        ref_stars = float(np.percentile(stars_arr, 90.0)) if stars_arr.size > 0 else 0.0
+
+        fwhm_list = [
+            float(f.fwhm_px) if f.fwhm_px is not None else float(f.hfr_px) * 2.0
+            for f in group
+            if f.fwhm_px is not None or f.hfr_px is not None
+        ]
+        ref_fwhm = (
+            float(np.percentile(np.array(fwhm_list, dtype=np.float64), 15.0))
+            if fwhm_list
+            else None
+        )
+
+        patch_list = [
+            float(f.bg_noise_patchiness)
+            for f in group
+            if f.bg_noise_patchiness is not None
+        ]
+        ref_patch = (
+            float(np.percentile(np.array(patch_list, dtype=np.float64), 25.0))
+            if patch_list
+            else None
+        )
+
+        for frame in group:
+            weighted_sum = 0.0
+            weight_total = 0.0
+
+            # 1. Star Count (30%)
+            if frame.star_count is not None:
+                if ref_stars > 0:
+                    star_sub = float(np.clip(float(frame.star_count) / ref_stars, 0.0, 1.0))
+                else:
+                    star_sub = 0.0
+                weighted_sum += 0.30 * star_sub
+                weight_total += 0.30
+
+            # 2. Sharpness — FWHM / HFR (30%)
+            fwhm_val = (
+                float(frame.fwhm_px)
+                if frame.fwhm_px is not None
+                else (float(frame.hfr_px) * 2.0 if frame.hfr_px is not None else None)
+            )
+            if fwhm_val is not None and ref_fwhm is not None:
+                span = max(2.2, 0.75 * ref_fwhm)
+                fwhm_sub = float(np.clip(1.0 - max(0.0, fwhm_val - ref_fwhm) / span, 0.0, 1.0))
+                weighted_sum += 0.30 * fwhm_sub
+                weight_total += 0.30
+
+            # 3. Roundness — Eccentricity (20%)
+            if frame.eccentricity is not None:
+                ecc_sub = float(np.clip(1.0 - max(0.0, float(frame.eccentricity) - 0.35) / 0.45, 0.0, 1.0))
+                weighted_sum += 0.20 * ecc_sub
+                weight_total += 0.20
+
+            # 4. Sky Clarity — Faint-Cloud Score (20%)
+            if frame.faint_cloud_score is not None:
+                cloud_sub = float(
+                    np.clip(1.0 - max(0.0, float(frame.faint_cloud_score) - 0.15) / 2.85, 0.0, 1.0)
+                )
+                weighted_sum += 0.20 * cloud_sub
+                weight_total += 0.20
+
+            raw = (100.0 * weighted_sum / weight_total) if weight_total > 0.0 else 0.0
+
+            # Gentle penalty for localized sky noise patchiness above baseline
+            if ref_patch is not None and frame.bg_noise_patchiness is not None:
+                p_excess = max(0.0, float(frame.bg_noise_patchiness) - ref_patch - 0.08)
+                raw -= min(12.0, p_excess * 25.0)
+
+            if frame.star_count == 0:
+                raw = min(raw, 15.0)
+
+            frame.quality_score = round(float(np.clip(raw, 0.0, 100.0)), 1)
 
 
 def _robust_spread(values: np.ndarray) -> tuple[float, float, float, float, float]:
@@ -505,6 +1080,7 @@ def _apply_thresholds_to_group(
     respect_locked: bool,
     ref_peak_sigma: float | None = None,
     drift_window: int = 9,
+    reject_satellite_trails: bool = False,
 ) -> None:
     # Precompute eccentricity group baseline for subtle Elongated badge detection
     ecc_vals = np.array(
@@ -521,11 +1097,15 @@ def _apply_thresholds_to_group(
         spread_e = _effective_sigma_spread(mad_e, iqr_e, floor=0.025)
         ecc_spike_cutoff = max(0.55, med_e + max(0.12, effective.sigma_multiplier * spread_e))
 
-    # Optional chronological rolling-median baseline for sky-brightness drift compensation
+    # Optional per-night time-series trendline for sky-brightness drift compensation
     local_med_map: dict[int, float] = {}
+    local_rms_map: dict[int, float] = {}
+    local_stars_map: dict[int, float] = {}
     drift_residual_limit: float | None = None
     if effective.auto_mode and effective.drift_compensation and len(group) >= 3:
-        local_med_map, _ = _compute_rolling_median_baselines(group, window=drift_window)
+        local_med_map, local_rms_map, local_stars_map = _compute_rolling_median_baselines(
+            group, window=drift_window
+        )
         residuals = np.array(
             [
                 float(group[i].median_adu or 0.0) - local_med_map[i]
@@ -541,6 +1121,41 @@ def _apply_thresholds_to_group(
             k = effective.sigma_multiplier
             iqr_k = 1.5 * (k / 2.5)
             drift_residual_limit = max(q3_r + iqr_k * iqr_r, k * spread_r, global_med * (0.04 * k))
+
+    # Group baselines for localized patchy-sky noise variance and twilight/clearing softening
+    k_val = effective.sigma_multiplier
+    iqr_k_val = 1.5 * (k_val / 2.5)
+    light_stars_arr = np.array(
+        [float(f.star_count) for f in group if f.frame_type in ("LIGHT", "UNKNOWN") and f.star_count is not None],
+        dtype=np.float64,
+    )
+    group_ref_stars = float(np.percentile(light_stars_arr, 80.0)) if light_stars_arr.size > 0 else 0.0
+    light_rms_arr = np.array(
+        [float(f.bg_rms) for f in group if f.frame_type in ("LIGHT", "UNKNOWN") and f.bg_rms is not None],
+        dtype=np.float64,
+    )
+    group_ref_rms = float(np.percentile(light_rms_arr, 25.0)) if light_rms_arr.size > 0 else 0.0
+
+    patch_vals = np.array(
+        [
+            float(f.bg_noise_patchiness)
+            for f in group
+            if f.frame_type in ("LIGHT", "UNKNOWN") and f.bg_noise_patchiness is not None
+        ],
+        dtype=np.float64,
+    )
+    patchy_med: float | None = None
+    patchy_cutoff: float | None = None
+    if effective.auto_mode and patch_vals.size >= 3:
+        med_p, _q1_p, q3_p, iqr_p, mad_p = _robust_spread(patch_vals)
+        spread_p = _effective_sigma_spread(mad_p, iqr_p, floor=0.03)
+        patchy_med = med_p
+        patchy_cutoff = max(
+            0.28,
+            q3_p + iqr_k_val * iqr_p,
+            med_p + k_val * spread_p,
+            med_p + 0.18 * (k_val / 2.5),
+        )
 
     for idx, frame in enumerate(group):
         if frame.frame_type not in ("LIGHT", "UNKNOWN"):
@@ -564,8 +1179,14 @@ def _apply_thresholds_to_group(
             continue
 
         reasons: list[str] = []
+        low_stars_flagged = False
+        high_median_flagged = False
+        obstruction_flagged = False
+        patchy_flagged = False
+
         if frame.star_count is not None and frame.star_count < effective.min_star_count:
             reasons.append(f"Low stars ({frame.star_count} < {effective.min_star_count})")
+            low_stars_flagged = True
 
         if frame.median_adu is not None:
             if drift_residual_limit is not None and idx in local_med_map:
@@ -575,8 +1196,10 @@ def _apply_thresholds_to_group(
                     reasons.append(
                         f"High median vs drift baseline ({frame.median_adu:.0f} > {local_limit:.0f} local)"
                     )
+                    high_median_flagged = True
             elif frame.median_adu > effective.max_median_adu:
                 reasons.append(f"High median ({frame.median_adu:.0f} > {effective.max_median_adu:.0f})")
+                high_median_flagged = True
 
         if frame.fwhm_px is not None and frame.fwhm_px > effective.max_fwhm_px:
             reasons.append(f"High FWHM ({frame.fwhm_px:.2f} > {effective.max_fwhm_px:.2f})")
@@ -593,13 +1216,58 @@ def _apply_thresholds_to_group(
             reasons.append(
                 f"Local obstruction / gradient ({frame.bg_peak_sigma:.1f}σ vs {ref_peak_sigma:.1f}σ ref)"
             )
+            obstruction_flagged = True
+
+        # Localized background noise variance / patchiness check (catches wispy cloud edges & post-obstruction spikes)
+        if (
+            effective.auto_mode
+            and patchy_cutoff is not None
+            and patchy_med is not None
+            and frame.bg_noise_patchiness is not None
+        ):
+            ref_rms_local = local_rms_map.get(idx, group_ref_rms)
+            rms_jump = (
+                frame.bg_rms is not None
+                and ref_rms_local > 0
+                and frame.bg_rms > ref_rms_local * (1.0 + 0.18 * (k_val / 2.5))
+            )
+            if frame.bg_noise_patchiness > patchy_cutoff or (
+                rms_jump and frame.bg_noise_patchiness > max(0.22, patchy_med + 0.10)
+            ):
+                reasons.append(
+                    f"Patchy / noisy sky ({frame.bg_noise_patchiness:.2f} vs {patchy_med:.2f} ref)"
+                )
+                patchy_flagged = True
+
         if (
             frame.faint_cloud_score is not None
             and frame.faint_cloud_score > effective.max_faint_cloud
         ):
-            reasons.append(
-                f"Faint cloud ({frame.faint_cloud_score:.2f} > {effective.max_faint_cloud:.2f})"
+            # Soften rigid faint-cloud cutoff during clean twilight/clearing windows when stars,
+            # background noise, and sky uniformity remain solid relative to the session/drift trendline.
+            ref_stars_now = local_stars_map.get(idx, group_ref_stars)
+            ref_rms_now = local_rms_map.get(idx, group_ref_rms)
+            mild_sky_glow = (
+                effective.auto_mode
+                and frame.faint_cloud_score <= effective.max_faint_cloud * 1.45
+                and not low_stars_flagged
+                and not high_median_flagged
+                and not obstruction_flagged
+                and not patchy_flagged
+                and frame.star_count is not None
+                and ref_stars_now > 0
+                and frame.star_count >= ref_stars_now * 0.88
+                and frame.bg_rms is not None
+                and ref_rms_now > 0
+                and frame.bg_rms <= ref_rms_now * 1.15
             )
+            if not mild_sky_glow:
+                reasons.append(
+                    f"Faint cloud ({frame.faint_cloud_score:.2f} > {effective.max_faint_cloud:.2f})"
+                )
+
+        if reject_satellite_trails and frame.has_satellite_trail:
+            reasons.append("Satellite / airplane trail detected")
 
         frame.reject_reasons = reasons
         frame.status = "REJECTED" if reasons else "ACCEPTED"
@@ -610,7 +1278,9 @@ def evaluate_thresholds(
     config: ThresholdConfig,
     respect_locked: bool = True,
 ) -> EffectiveThresholds:
-    """Evaluate Auto (per target/filter/exposure) or Manual thresholds across ``frames`` in-place."""
+    """Evaluate Auto (per target/panel/filter/exposure) or Manual thresholds across ``frames`` in-place."""
+    assign_mosaic_panels(frames)
+    compute_quality_scores(frames)
     if not config.auto_mode:
         target_grp = (config.target_group_key or "").strip()
         manual_eff = EffectiveThresholds(
@@ -631,9 +1301,19 @@ def evaluate_thresholds(
                 if f.frame_type in ("LIGHT", "UNKNOWN")
                 and format_filter_exposure_group(f) == target_grp
             ]
-            _apply_thresholds_to_group(scoped, manual_eff, respect_locked=respect_locked)
+            _apply_thresholds_to_group(
+                scoped,
+                manual_eff,
+                respect_locked=respect_locked,
+                reject_satellite_trails=config.reject_satellite_trails,
+            )
         else:
-            _apply_thresholds_to_group(frames, manual_eff, respect_locked=respect_locked)
+            _apply_thresholds_to_group(
+                frames,
+                manual_eff,
+                respect_locked=respect_locked,
+                reject_satellite_trails=config.reject_satellite_trails,
+            )
         return manual_eff
 
     groups = _partition_light_groups(frames)
@@ -644,6 +1324,7 @@ def evaluate_thresholds(
             fallback,
             respect_locked=respect_locked,
             drift_window=config.drift_window,
+            reject_satellite_trails=config.reject_satellite_trails,
         )
         return fallback
 
@@ -661,6 +1342,7 @@ def evaluate_thresholds(
             respect_locked=respect_locked,
             ref_peak_sigma=ref_peak,
             drift_window=config.drift_window,
+            reject_satellite_trails=config.reject_satellite_trails,
         )
         label = eff.group_label or format_filter_exposure_group(group[0])
         if label in group_thresholds_map and group[0].target_name:

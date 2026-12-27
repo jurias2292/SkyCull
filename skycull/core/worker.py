@@ -148,6 +148,8 @@ class FitsAnalysisWorker(QThread):
         cache_dir: Path | None = None,
         thumbnail_max_dim: int = 160,
         calibration_paths: Mapping[str, Sequence[str | Path]] | None = None,
+        source_paths: Sequence[str | Path] | None = None,
+        calibration_sources: Mapping[str, Sequence[str | Path]] | None = None,
         existing_session: SessionRecord | None = None,
         existing_frames: Sequence[FrameRecord] | None = None,
         auto_match_calibration: bool = False,
@@ -164,6 +166,15 @@ class FitsAnalysisWorker(QThread):
                 cleaned = [Path(p) for p in raw_paths if str(p).strip()]
                 if cleaned:
                     self._calibration_paths[ftype] = cleaned
+        self._source_paths: list[str] = self._normalize_source_list(
+            source_paths if source_paths is not None else self._input_paths
+        )
+        self._calibration_sources: dict[str, list[str]] = {}
+        cal_src_input = calibration_sources if calibration_sources is not None else self._calibration_paths
+        for ftype in ("FLAT", "DARK", "BIAS"):
+            norm_cal = self._normalize_source_list(cal_src_input.get(ftype) or ())
+            if norm_cal:
+                self._calibration_sources[ftype] = norm_cal
         self._db_path = Path(db_path)
         self._session_name = session_name.strip() or "Untitled Session"
         self._auto_name_session = auto_name_session
@@ -182,6 +193,22 @@ class FitsAnalysisWorker(QThread):
         self.added_count: int = 0
         self.skipped_duplicates: int = 0
         self._cancel_requested = False
+
+    @staticmethod
+    def _normalize_source_list(paths: Sequence[str | Path]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in paths:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            p = Path(text)
+            norm = str(p.resolve()) if p.exists() else text
+            key = norm.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(norm)
+        return out
 
     def request_cancel(self) -> None:
         """Cooperatively cancel an in-flight batch analysis."""
@@ -347,12 +374,31 @@ class FitsAnalysisWorker(QThread):
             db.initialize()
 
             if self.was_append and self._existing_session is not None and self._existing_session.id is not None:
+                merged_light_sources = self._normalize_source_list(
+                    list(self._existing_session.source_paths)
+                    + (
+                        [self._existing_session.origin_dir]
+                        if (not self._existing_session.source_paths and self._existing_session.origin_dir)
+                        else []
+                    )
+                    + list(self._source_paths)
+                )
+                merged_cal_sources: dict[str, list[str]] = {}
+                for ftype in ("FLAT", "DARK", "BIAS"):
+                    combined = self._normalize_source_list(
+                        list(self._existing_session.calibration_sources.get(ftype, []))
+                        + list(self._calibration_sources.get(ftype, []))
+                    )
+                    if combined:
+                        merged_cal_sources[ftype] = combined
                 session = (
                     db.update_session_metadata(
                         self._existing_session.id,
                         target_name=self._existing_session.target_name or target_name,
                         destination_dir=self._destination_dir or self._existing_session.destination_dir,
                         equipment_profile=self._equipment_profile or self._existing_session.equipment_profile,
+                        source_paths=merged_light_sources,
+                        calibration_sources=merged_cal_sources,
                     )
                     or self._existing_session
                 )
@@ -362,12 +408,18 @@ class FitsAnalysisWorker(QThread):
                 else:
                     session_title = self._session_name
 
+                initial_light_sources = self._normalize_source_list(
+                    list(self._source_paths)
+                    + ([self._origin_dir] if (not self._source_paths and self._origin_dir) else [])
+                )
                 session = db.create_session(
                     name=session_title,
                     target_name=target_name,
                     origin_dir=self._origin_dir,
                     destination_dir=self._destination_dir,
                     equipment_profile=self._equipment_profile,
+                    source_paths=initial_light_sources,
+                    calibration_sources=self._calibration_sources,
                 )
 
             grouped_nights = group_frames_by_night(frames)
@@ -421,6 +473,22 @@ class TransferWorker(QThread):
         self._manifest_dir = Path(manifest_dir) if manifest_dir is not None else None
         self._operation = operation
         self._cancel_requested = False
+
+    @staticmethod
+    def _normalize_source_list(paths: Sequence[str | Path]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in paths:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            p = Path(text)
+            norm = str(p.resolve()) if p.exists() else text
+            key = norm.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(norm)
+        return out
 
     def request_cancel(self) -> None:
         self._cancel_requested = True

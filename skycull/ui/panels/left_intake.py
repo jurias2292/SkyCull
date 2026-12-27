@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 from skycull.core.fits_parser import SUPPORTED_IMAGE_EXTENSIONS, discover_fits_files
 from skycull.core.models import EffectiveThresholds, FrameRecord, ThresholdConfig
 from skycull.ui.theme import PALETTE
+from skycull.utils.native_dialogs import pick_folders_native
 from skycull.utils.presets import ThresholdPreset, ThresholdPresetStore
 
 FITS_FILE_DIALOG_FILTER = (
@@ -109,6 +110,11 @@ THRESHOLD_HELP_TEXT: dict[str, tuple[str, str]] = {
         "Active automatically in Auto-Filter mode; frames exceeding >2.5σ border excess above "
         "baseline are flagged as Obstruction.",
     ),
+    "satellites": (
+        "Reject Satellite / Airplane Trails",
+        "Not usually recommended—pixel-rejection stacking removes thin trails while keeping "
+        "your target signal. Enable only if you want completely trail-free subs or have a small stack.",
+    ),
 }
 
 
@@ -129,6 +135,8 @@ class _DropTreeWidget(QTreeWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
         self.setHeaderHidden(True)
         self.setRootIsDecorated(True)
         self.setIndentation(16)
@@ -216,7 +224,7 @@ class StagingQueueWidget(QFrame):
             "(duplicates are automatically skipped)."
         )
         self._add_menu = QMenu(self)
-        self.add_folder_act = self._add_menu.addAction("Add Folder...")
+        self.add_folder_act = self._add_menu.addAction("Add Folder(s)...")
         self.add_folder_act.triggered.connect(self.browse_add_folder)
         self.add_files_act = self._add_menu.addAction("Add Files...")
         self.add_files_act.triggered.connect(self.browse_add_files)
@@ -266,6 +274,7 @@ class StagingQueueWidget(QFrame):
             f"border: 1px dashed {PALETTE['border_strong']}; border-radius: 5px; "
             f"background-color: {PALETTE['bg_input']}; padding: 12px 8px; font-size: 8.5pt;"
         )
+        self.empty_drop_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.empty_drop_lbl.setVisible(not self._compact)
 
         if not self._compact:
@@ -289,16 +298,25 @@ class StagingQueueWidget(QFrame):
             return
         super().dragEnterEvent(event)
 
-    def dragLeaveEvent(self, event) -> None:
+    def dragMoveEvent(self, event) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def _reset_drop_highlight(self) -> None:
         if self.empty_drop_lbl.isVisible():
             self.empty_drop_lbl.setStyleSheet(
                 f"border: 1px dashed {PALETTE['border_strong']}; border-radius: 5px; "
                 f"background-color: {PALETTE['bg_input']}; padding: 12px 8px; font-size: 8.5pt;"
             )
+
+    def dragLeaveEvent(self, event) -> None:
+        self._reset_drop_highlight()
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
-        self.dragLeaveEvent(event)
+        self._reset_drop_highlight()
         if event.mimeData().hasUrls():
             local_paths = [
                 url.toLocalFile()
@@ -315,12 +333,15 @@ class StagingQueueWidget(QFrame):
         return self._last_browse_dir or self.first_folder_path() or "."
 
     def browse_add_folder(self) -> int:
-        folder = QFileDialog.getExistingDirectory(
-            self, f"Add {self._kind_label} Folder to Queue", self._start_dir()
+        folders = pick_folders_native(
+            self,
+            f"Add {self._kind_label} Folder(s) to Queue",
+            self._start_dir(),
         )
-        if folder:
-            self._last_browse_dir = folder
-            return self.add_paths([folder])
+        valid_folders = [f for f in folders if f and Path(f).is_dir()]
+        if valid_folders:
+            self._last_browse_dir = str(Path(valid_folders[0]).parent)
+            return self.add_paths(valid_folders)
         return 0
 
     def browse_add_files(self) -> int:
@@ -490,6 +511,10 @@ class StagingQueueWidget(QFrame):
 
     def _update_remove_enabled(self) -> None:
         self.remove_btn.setEnabled(bool(self.tree.selectedItems()))
+
+    def staged_source_paths(self) -> list[str]:
+        """Return the ordered list of queued folder/file root paths (for session persistence)."""
+        return [str(src.source_path) for src in self._sources]
 
     def staged_file_paths(self) -> list[str]:
         """Return the ordered, deduplicated list of all queued file paths."""
@@ -740,6 +765,17 @@ class LeftIntakePanel(QWidget):
         drift_row.addWidget(self.drift_comp_chk, 1)
         drift_row.addWidget(self._make_help_button("drift"))
         layout.addLayout(drift_row)
+
+        # Optional (unchecked by default) satellite / airplane trail rejection
+        sat_row = QHBoxLayout()
+        sat_row.setSpacing(5)
+        self.reject_satellites_chk = QCheckBox("Reject satellite / airplane trails")
+        self.reject_satellites_chk.setChecked(False)
+        self.reject_satellites_chk.setToolTip(THRESHOLD_HELP_TEXT["satellites"][1])
+        self.reject_satellites_chk.toggled.connect(lambda _c: self._emit_thresholds())
+        sat_row.addWidget(self.reject_satellites_chk, 1)
+        sat_row.addWidget(self._make_help_button("satellites"))
+        layout.addLayout(sat_row)
 
         # Multi-group (Filter + Exposure) summary & scope dropdown (shown when >= 2 groups exist)
         self.group_scope_container = QWidget()
@@ -1236,6 +1272,40 @@ class LeftIntakePanel(QWidget):
     def browse_origin_files(self) -> None:
         self.lights_queue.browse_add_files()
 
+    def staged_light_source_paths(self) -> list[str]:
+        """Return the ordered list of staged Light folder/file source roots."""
+        return self.lights_queue.staged_source_paths()
+
+    def staged_calibration_source_paths(self) -> dict[str, list[str]]:
+        """Return non-empty staged calibration folder/file source roots keyed by FLAT/DARK/BIAS."""
+        result: dict[str, list[str]] = {}
+        for ftype, q in self._calibration_queues.items():
+            sources = q.staged_source_paths()
+            if sources:
+                result[ftype] = sources
+        return result
+
+    def restore_staged_sources(
+        self,
+        light_sources: Sequence[str | Path],
+        calibration_sources: Mapping[str, Sequence[str | Path]] | None = None,
+    ) -> None:
+        """Repopulate Lights and Calibration staging queues from a saved session's full source list."""
+        cleaned_lights = [str(p).strip() for p in light_sources if p and str(p).strip()]
+        if cleaned_lights:
+            self.lights_queue.set_paths(cleaned_lights)
+        else:
+            self.lights_queue.clear()
+
+        cal_map = calibration_sources or {}
+        for ftype, q in self._calibration_queues.items():
+            cleaned_cal = [str(p).strip() for p in (cal_map.get(ftype) or ()) if p and str(p).strip()]
+            if cleaned_cal:
+                q.set_paths(cleaned_cal)
+            else:
+                q.clear()
+        self._refresh_calibration_drawer_label()
+
     def selected_intake_paths(self) -> list[str]:
         """Return all deduplicated Light file paths staged in the pre-scan queue."""
         return self.lights_queue.staged_file_paths()
@@ -1361,6 +1431,7 @@ class LeftIntakePanel(QWidget):
             max_faint_cloud=float(self.cloud_spin.value()),
             sigma_multiplier=float(self.sigma_spin.value()),
             drift_compensation=self.drift_comp_chk.isChecked(),
+            reject_satellite_trails=self.reject_satellites_chk.isChecked(),
             target_group_key="" if auto else self.selected_group_scope(),
         )
 
@@ -1442,6 +1513,7 @@ class LeftIntakePanel(QWidget):
             self.auto_threshold_chk.setChecked(config.auto_mode)
             self.sigma_spin.setValue(float(config.sigma_multiplier))
             self.drift_comp_chk.setChecked(bool(config.drift_compensation))
+            self.reject_satellites_chk.setChecked(bool(config.reject_satellite_trails))
             self.star_spin.setValue(int(config.min_star_count))
             self.median_spin.setValue(int(round(config.max_median_adu)))
             self.fwhm_spin.setValue(float(config.max_fwhm_px))

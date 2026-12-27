@@ -19,7 +19,7 @@
   - When running from source, resolve `./data/` relative to the repository root (`main.py` directory).
   - Never hardcode user-specific paths (e.g., `C:\Users\...`).
 - **Runtime Storage Layout:**
-  - `./data/skycull.db` — SQLite session, frame metrics & session goals database (schema v7)
+  - `./data/skycull.db` — SQLite session, frame metrics & session goals database (schema v11)
   - `./data/profiles/*.json` — N.I.N.A.-style free-text equipment profiles
   - `./data/presets/*.json` — Named culling threshold presets
   - `./data/logs/skycull.log` — Rotating application log & export manifests
@@ -58,7 +58,7 @@ SkyCull/
 │   │   ├── exporter.py
 │   │   ├── xisf_writer.py
 │   │   └── worker.py
-│   ├── db/                     # SQLite database initialization & migrations (v7)
+│   ├── db/                     # SQLite database initialization & migrations (v11)
 │   │   ├── database.py
 │   │   └── schema.py
 │   ├── ui/                     # PySide6 dark-mode UI
@@ -74,12 +74,13 @@ SkyCull/
 │   │       ├── center_inspector.py
 │   │       ├── right_export.py
 │   │       └── bottom_filmstrip.py
-│   └── utils/                  # Portable paths, logging, equipment profiles, threshold presets, update checker
+│   └── utils/                  # Portable paths, logging, equipment profiles, threshold presets, update checker, native OS dialogs
 │       ├── paths.py
 │       ├── logging_setup.py
 │       ├── profiles.py
 │       ├── presets.py
-│       └── updater.py
+│       ├── updater.py
+│       └── native_dialogs.py
 ├── test_samples/               # Local FITS test fixtures (never archival drives)
 └── tests/                      # pytest test suite
 ```
