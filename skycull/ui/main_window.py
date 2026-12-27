@@ -137,6 +137,7 @@ class MainWindow(QMainWindow):
         self._thumbnails_by_id: dict[int, ThumbSource] = {}
         self._norm_preview_cache: dict[str, np.ndarray] = {}
         self._selected_frame_id: int | None = None
+        self._selecting_frame: bool = False
         self._worker: FitsAnalysisWorker | None = None
         self._update_worker: UpdateCheckWorker | None = None
         self._update_silent_mode: bool = False
@@ -375,8 +376,12 @@ class MainWindow(QMainWindow):
         self.left_panel.browse_sessions_requested.connect(self.show_session_browser)
         self.left_panel.session_goals_requested.connect(self.show_session_goals)
 
-        self.filmstrip_panel.frame_selected.connect(self.select_frame)
-        self.center_panel.frame_selected.connect(self.select_frame)
+        self.filmstrip_panel.frame_selected.connect(
+            lambda fid: self.select_frame(fid, scroll_carousel=False)
+        )
+        self.center_panel.frame_selected.connect(
+            lambda fid: self.select_frame(fid, scroll_carousel=True)
+        )
         self.center_panel.frame_status_requested.connect(self._on_frame_status_requested)
         self.center_panel.cutoff_from_frame_requested.connect(self._on_cutoff_from_frame_requested)
         self.center_panel.stretch_toggled.connect(self._on_stretch_toggled)
@@ -494,6 +499,8 @@ class MainWindow(QMainWindow):
         input_paths: Sequence[str | Path],
         calibration_paths: Mapping[str, Sequence[str | Path]] | None = None,
         append_to_session: bool = False,
+        light_sources: Sequence[str | Path] | None = None,
+        cal_sources: Mapping[str, Sequence[str | Path]] | None = None,
     ) -> None:
         """Launch background FITS/XISF parsing & SEP analysis on Lights plus optional Calibration folders.
 
@@ -550,9 +557,26 @@ class MainWindow(QMainWindow):
             else "Starting background FITS & SEP analysis..."
         )
 
+        resolved_light_sources = (
+            [str(p) for p in light_sources if str(p).strip()]
+            if light_sources is not None
+            else [str(p) for p in cleaned_lights]
+        )
+        resolved_cal_sources: dict[str, list[str]] = {}
+        if cal_sources is not None:
+            for ftype in ("FLAT", "DARK", "BIAS"):
+                vals = [str(p) for p in (cal_sources.get(ftype) or ()) if str(p).strip()]
+                if vals:
+                    resolved_cal_sources[ftype] = vals
+        else:
+            for ftype, paths in cleaned_cal.items():
+                resolved_cal_sources[ftype] = [str(p) for p in paths]
+
         worker = FitsAnalysisWorker(
             input_paths=cleaned_lights,
             calibration_paths=cleaned_cal,
+            source_paths=resolved_light_sources,
+            calibration_sources=resolved_cal_sources,
             db_path=self.paths.db_path,
             session_name=self.left_panel.session_name_edit.text(),
             origin_dir=origin_dir,
@@ -592,6 +616,11 @@ class MainWindow(QMainWindow):
         self._active_session = session
         self.left_panel.set_busy(False)
         self.left_panel.set_auto_session_name(session.name)
+        if was_append and (session.source_paths or session.calibration_sources):
+            self.left_panel.restore_staged_sources(
+                session.source_paths,
+                session.calibration_sources,
+            )
         self.left_panel.set_nights_summary(group_frames_by_night(frames))
         self._sync_filter_exposure_groups(frames)
         self.left_panel.set_effective_thresholds_hint(effective)
@@ -704,13 +733,19 @@ class MainWindow(QMainWindow):
             self._selected_frame_id = None
             self.center_panel.display_frame(None)
 
-    def select_frame(self, frame_id: int) -> None:
-        """Select a frame across filmstrip, center preview/readout, and scatter plot."""
-        self._selected_frame_id = frame_id
-        frame = self._frames_by_id.get(frame_id)
-        self.filmstrip_panel.select_frame(frame_id)
-        self.center_panel.display_frame(frame)
-        self._render_frame_preview(frame)
+    def select_frame(self, frame_id: int, *, scroll_carousel: bool = False) -> None:
+        """Select a frame across filmstrip, center preview/readout, and scatter plot cleanly."""
+        if self._selecting_frame:
+            return
+        self._selecting_frame = True
+        try:
+            self._selected_frame_id = frame_id
+            frame = self._frames_by_id.get(frame_id)
+            self.filmstrip_panel.select_frame(frame_id, ensure_visible=scroll_carousel)
+            self.center_panel.display_frame(frame)
+            self._render_frame_preview(frame)
+        finally:
+            self._selecting_frame = False
 
     def _load_normalized_preview(self, frame: FrameRecord) -> np.ndarray | None:
         norm = self._norm_preview_cache.get(frame.file_path)
@@ -1002,6 +1037,8 @@ class MainWindow(QMainWindow):
             lights,
             calibration_paths=cal_paths,
             append_to_session=self.left_panel.append_to_session_enabled(),
+            light_sources=self.left_panel.staged_light_source_paths(),
+            cal_sources=self.left_panel.staged_calibration_source_paths(),
         )
 
     def show_equipment_profiles_dialog(self, add_new: bool = False) -> None:
@@ -1029,7 +1066,55 @@ class MainWindow(QMainWindow):
         self._thumbnails_by_id.clear()
 
         self.left_panel.set_auto_session_name(session.name)
-        self.left_panel.set_origin_folder(session.origin_dir)
+
+        # Restore ALL persisted light and calibration sources (deduplicated) into 1. Load Frames.
+        # When v11+ `session.source_paths` is populated, use it directly so individual file selections
+        # are preserved accurately; fall back to session_nights / origin_dir for legacy sessions.
+        restored_lights: list[str] = []
+        seen_lights: set[str] = set()
+        light_candidates = (
+            list(session.source_paths)
+            if session.source_paths
+            else [
+                str(n.get("source_dir") or "") for n in self.db.list_session_nights(session_id)
+            ]
+            + ([session.origin_dir] if session.origin_dir else [])
+        )
+        for candidate in light_candidates:
+            cleaned = str(candidate or "").strip()
+            if not cleaned:
+                continue
+            key = cleaned.lower()
+            if key not in seen_lights:
+                seen_lights.add(key)
+                restored_lights.append(cleaned)
+        if not restored_lights:
+            for f in frames:
+                if f.frame_type in ("LIGHT", "UNKNOWN") and f.file_path:
+                    parent_dir = str(Path(f.file_path).parent)
+                    if parent_dir.lower() not in seen_lights:
+                        seen_lights.add(parent_dir.lower())
+                        restored_lights.append(parent_dir)
+
+        restored_cal: dict[str, list[str]] = {
+            ft: list(paths)
+            for ft, paths in session.calibration_sources.items()
+            if ft in ("FLAT", "DARK", "BIAS") and paths
+        }
+        for ft in ("FLAT", "DARK", "BIAS"):
+            if ft not in restored_cal:
+                seen_c: set[str] = set()
+                dirs_c: list[str] = []
+                for f in frames:
+                    if f.frame_type == ft and f.file_path:
+                        parent_dir = str(Path(f.file_path).parent)
+                        if parent_dir.lower() not in seen_c:
+                            seen_c.add(parent_dir.lower())
+                            dirs_c.append(parent_dir)
+                if dirs_c:
+                    restored_cal[ft] = dirs_c
+
+        self.left_panel.restore_staged_sources(restored_lights, restored_cal)
         self.left_panel.set_nights_summary(group_frames_by_night(frames))
 
         if session.equipment_profile:

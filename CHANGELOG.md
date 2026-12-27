@@ -5,6 +5,31 @@ Download portable Windows builds from the [GitHub Releases](https://github.com/j
 
 ---
 
+## [1.3.0] — 2026-12-27
+
+**Download:** [`SkyCull-v1.3.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.3.0/SkyCull-v1.3.0-Windows.zip) · [GitHub Release](https://github.com/jurias2292/SkyCull/releases/tag/v1.3.0)
+
+### Added
+- **FOV-Aware Multi-Panel Mosaic Clustering & Per-Panel Baselines:** Reads RA/DEC (`RA`/`DEC`, `OBJCTRA`/`OBJCTDEC`, or `CRVAL1`/`CRVAL2`) and field of view (`FOCALLEN`, `XPIXSZ`/`YPIXSZ`, `NAXIS1`/`NAXIS2`) from FITS/XISF headers to automatically group multi-panel mosaics across nights (using widened overlap merging so normal dithers and re-centers never over-split panels), computes independent per-panel quality baselines so bright galaxy cores aren't compared against faint outer disks, displays panels cleanly (`M 31 — Panel 1`, `M 31 — Panel 2`) in the inspector, carousel filter, and session summaries, and keeps single-panel targets cleanly unlabeled.
+- **Graph-to-Carousel Sync (`3. Review`):** Clicking any point on the **Median vs. Star Count** scatter plot now highlights the matching thumbnail card in the bottom carousel, automatically switches the carousel filter if the clicked frame was hidden (e.g., Accepted-only or another mosaic panel), and smoothly centers it horizontally alongside adjacent frames without recursive selection loops.
+- **Localized Patchy-Sky Noise-Variance Detection (`Patchy Sky`):** Measures spatial variance of SEP's background RMS map (`bg_noise_patchiness`) against the group baseline so brief wispy cloud edges or post-obstruction noisy-sky spikes are caught and rejected even when the global sky median barely shifts.
+- **Continuous `quality_score` (0–100):** Computes a weighted continuous quality score combining star count, FWHM/HFR sharpness, eccentricity, and faint-cloud/noise clarity, displayed live in the Frame Quality Readout and exported in the metrics CSV for sorting or sub-frame weighting.
+- **Optional Satellite / Airplane Trail Rejection:** Adds an unchecked-by-default **`Reject satellite / airplane trails`** toggle in **`2. Auto-Filter`** powered by a fast, offline background-subtracted linear streak detector (ignoring round stars and bright galaxy cores), displaying a yellow `Satellite Trail` carousel banner only when explicitly enabled.
+- **Native Windows Explorer Multi-Folder Picker:** Uses Windows COM `IFileOpenDialog` (`FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT`) in **`1. Load Frames`** so you can Ctrl/Shift-click multiple folders inside the real native Windows Explorer window alongside multi-folder & mixed-file drag-and-drop.
+- **Full Multi-Source Session Save, Append & Reload (SQLite Schema v11):** Persists the complete deduplicated list of attached Light and Calibration source folders/files (`sessions.sources_json`, migrating existing sessions automatically), appends newly added sources when using **Append to current session**, and restores every attached source into **`1. Load Frames`** when reopening saved sessions.
+- **Third-Party Open-Source License Attribution:** Added `THIRD_PARTY_LICENSES.md` and a concise open-source libraries credit note in `Help → About`.
+
+### Changed
+- **Per-Night Sky Brightness Drift Trendline:** Stabilized **`Compensate for sky brightness drift`** to evaluate Faint-Cloud scores relative to a local clear-sky time-series trendline within each observing night so smooth moonrise, altitude extinction, or light-pollution dome drift passes cleanly while sudden clouds still reject.
+- **Softened Twilight / Clearing Sky-Glow Handling:** Mildly elevated uniform sky glow during twilight or clearing windows now passes when star counts and localized background noise remain solid relative to the session's drift baseline, recovering good subs without letting real clouds through.
+- **Clean Machine-Readable CSV Export:** Removed the trailing mixed-schema `SESSION_NIGHT_SUMMARY` footer rows from the primary metrics CSV so pandas/Excel read every numeric column cleanly, moving night summaries to an optional companion `*_summary.csv` file (`Also save companion night-summary CSV`, enabled by default).
+
+### Fixed
+- **Rejected-Only Yellow Carousel Banners:** Restricted yellow reason banners (`Elongated`, `Light Clouds`, `Patchy Sky`, `Obstruction`, `Satellite Trail`, etc.) to render strictly on `REJECTED` cards and refresh/clear immediately whenever presets or sensitivity levels change so no stale warning badges linger on accepted cards.
+- **Multi-Folder Drag-and-Drop:** Fixed Qt drop-event handling on the staging queue and tree view so dropping multiple folders and mixed `.fit`/`.fits`/`.xisf` files recursively scans and deduplicates everything in one batch.
+
+---
+
 ## [1.2.1] — 2026-12-27
 
 **Download:** [`SkyCull-v1.2.1-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.1/SkyCull-v1.2.1-Windows.zip) · [GitHub Release](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.1)

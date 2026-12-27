@@ -44,6 +44,7 @@ from skycull.core.exporter import (
     plan_batch_rename,
     plan_calibration_organization,
     render_rename_filename,
+    summary_csv_path_for,
 )
 from skycull.core.models import EquipmentProfile, FrameRecord, SessionRecord
 from skycull.core.worker import TransferWorker
@@ -365,7 +366,10 @@ class RightExportPanel(QWidget):
 
         actions_row = QHBoxLayout()
         self.csv_btn = QPushButton("Export CSV")
-        self.csv_btn.setToolTip("Export all frame metrics (accepted & rejected) and night summaries to CSV.")
+        self.csv_btn.setToolTip(
+            "Export clean, machine-readable frame metrics (with quality_score) to CSV, "
+            "plus a companion *_summary.csv for per-night totals."
+        )
         self.csv_btn.clicked.connect(self.export_csv_dialog)
 
         self.copy_summary_btn = QPushButton("Copy Summary")
@@ -1016,9 +1020,12 @@ class RightExportPanel(QWidget):
         return result
 
     def export_csv_to_path(self, output_path: str | Path) -> Path:
-        """Export all frame metrics and session night summaries directly to ``output_path``."""
+        """Export clean tabular frame metrics to ``output_path`` plus companion ``*_summary.csv``."""
         saved = export_metrics_csv(self._frames, output_path, session=self._active_session)
-        self.status_message.emit(f"Exported CSV ({len(self._frames)} frames): {saved}")
+        sum_path = summary_csv_path_for(saved)
+        self.status_message.emit(
+            f"Exported clean CSV ({len(self._frames)} frames): {saved.name} + {sum_path.name}"
+        )
         return saved
 
     def export_csv_dialog(self) -> Path | None:

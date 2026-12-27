@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import math
 from pathlib import Path
 import re
 
@@ -51,6 +52,11 @@ class ParsedFitsHeader:
     rotator_deg: float | None = None
     focus_pos: int | None = None
     binning: int | None = None
+    ra_deg: float | None = None
+    dec_deg: float | None = None
+    fov_w_deg: float | None = None
+    fov_h_deg: float | None = None
+    header_panel: str = ""
 
 
 def is_fits_file(path: Path) -> bool:
@@ -317,6 +323,101 @@ def compute_pixel_scale_arcsec(
     return None
 
 
+def compute_fov_deg(
+    width: int | None,
+    height: int | None,
+    x_pixel_um: float | None,
+    y_pixel_um: float | None,
+    focal_length_mm: float | None,
+) -> tuple[float | None, float | None]:
+    """Compute frame field of view ``(fov_w_deg, fov_h_deg)`` in decimal degrees when valid."""
+    if not width or not height or width <= 0 or height <= 0:
+        return None, None
+    if focal_length_mm is None or not np.isfinite(focal_length_mm) or focal_length_mm <= 0.0:
+        return None, None
+    px_x = x_pixel_um if (x_pixel_um is not None and np.isfinite(x_pixel_um) and x_pixel_um > 0.0) else None
+    px_y = y_pixel_um if (y_pixel_um is not None and np.isfinite(y_pixel_um) and y_pixel_um > 0.0) else px_x
+    if px_x is None or px_y is None:
+        return None, None
+    sensor_w_mm = float(width) * float(px_x) / 1000.0
+    sensor_h_mm = float(height) * float(px_y) / 1000.0
+    fov_w = 2.0 * math.degrees(math.atan(sensor_w_mm / (2.0 * float(focal_length_mm))))
+    fov_h = 2.0 * math.degrees(math.atan(sensor_h_mm / (2.0 * float(focal_length_mm))))
+    if not (0.01 <= fov_w <= 120.0 and 0.01 <= fov_h <= 120.0):
+        return None, None
+    return round(fov_w, 4), round(fov_h, 4)
+
+
+_SEXAGESIMAL_RE = re.compile(
+    r"^\s*(?P<sign>[+-])?\s*(?P<d>\d{1,3})\s*[:\s°dDhH]\s*(?P<m>\d{1,2})(?:\s*[:\s'mM]\s*(?P<s>\d{1,2}(?:\.\d+)?))?"
+)
+
+
+def parse_ra_deg(raw: object) -> float | None:
+    """Parse Right Ascension from decimal degrees or sexagesimal hours (``HH:MM:SS`` / ``HH MM SS``)."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float, np.number)):
+        val = float(raw)
+        if np.isfinite(val) and -360.0 <= val <= 360.0:
+            return round(val % 360.0, 6)
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        val = float(text)
+        if np.isfinite(val) and -360.0 <= val <= 360.0:
+            return round(val % 360.0, 6)
+        return None
+    except ValueError:
+        pass
+    match = _SEXAGESIMAL_RE.match(text)
+    if not match:
+        return None
+    h = float(match.group("d"))
+    m = float(match.group("m"))
+    s = float(match.group("s") or 0.0)
+    if h >= 24.0 or m >= 60.0 or s >= 60.0:
+        return None
+    deg = (h + m / 60.0 + s / 3600.0) * 15.0
+    return round(deg % 360.0, 6)
+
+
+def parse_dec_deg(raw: object) -> float | None:
+    """Parse Declination from decimal degrees or sexagesimal degrees (``±DD:MM:SS`` / ``±DD MM SS``)."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float, np.number)):
+        val = float(raw)
+        if np.isfinite(val) and -90.0 <= val <= 90.0:
+            return round(val, 6)
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        val = float(text)
+        if np.isfinite(val) and -90.0 <= val <= 90.0:
+            return round(val, 6)
+        return None
+    except ValueError:
+        pass
+    match = _SEXAGESIMAL_RE.match(text)
+    if not match:
+        return None
+    sign = -1.0 if match.group("sign") == "-" else 1.0
+    d = float(match.group("d"))
+    m = float(match.group("m"))
+    s = float(match.group("s") or 0.0)
+    if d > 90.0 or m >= 60.0 or s >= 60.0:
+        return None
+    deg = sign * (d + m / 60.0 + s / 3600.0)
+    if -90.0 <= deg <= 90.0:
+        return round(deg, 6)
+    return None
+
+
 def _unquote_xisf_keyword(raw_value: str) -> str:
     val = raw_value.strip()
     if len(val) >= 2 and val.startswith("'") and val.endswith("'"):
@@ -373,10 +474,22 @@ def _load_xisf_frame(
     date_obs = _xstr(("DATE-OBS", "DATE-LOC", "DATE"))
     sitelong = _xflt(("SITELONG", "LONG-OBS"))
     focal_length_mm = _xflt(("FOCALLEN", "FOCALLENGTH"))
-    pixel_scale_arcsec = compute_pixel_scale_arcsec(
-        _xflt(("XPIXSZ", "PIXSIZE1", "PIXELSIZE")),
-        focal_length_mm,
-    )
+    x_pix_um = _xflt(("XPIXSZ", "PIXSIZE1", "PIXELSIZE"))
+    y_pix_um = _xflt(("YPIXSZ", "PIXSIZE2"))
+    pixel_scale_arcsec = compute_pixel_scale_arcsec(x_pix_um, focal_length_mm)
+    fov_w_deg, fov_h_deg = compute_fov_deg(width, height, x_pix_um, y_pix_um, focal_length_mm)
+    ra_deg = None
+    for k in ("RA", "OBJCTRA", "CRVAL1", "TELRA"):
+        if k in kw_upper:
+            ra_deg = parse_ra_deg(_unquote_xisf_keyword(kw_upper[k]))
+            if ra_deg is not None:
+                break
+    dec_deg = None
+    for k in ("DEC", "OBJCTDEC", "CRVAL2", "TELDEC"):
+        if k in kw_upper:
+            dec_deg = parse_dec_deg(_unquote_xisf_keyword(kw_upper[k]))
+            if dec_deg is not None:
+                break
     obs_night = compute_observation_night(
         date_obs, sitelong=sitelong, fallback_mtime=mtime, file_name=path.name
     )
@@ -405,6 +518,11 @@ def _load_xisf_frame(
         rotator_deg=_xflt(("ROTATOR", "ROTATANG", "CAMANGLE")),
         focus_pos=_xint(("FOCUSPOS", "FOCPOS")),
         binning=_xint(("XBINNING", "CCDXBIN")),
+        ra_deg=ra_deg,
+        dec_deg=dec_deg,
+        fov_w_deg=fov_w_deg,
+        fov_h_deg=fov_h_deg,
+        header_panel=_xstr(("PANEL", "MOSAIC")),
     )
     return parsed, raw_data
 
@@ -453,10 +571,30 @@ def load_fits_frame(
         date_obs = _str(("DATE-OBS", "DATE-LOC", "DATE"))
         sitelong = _flt(("SITELONG", "LONG-OBS"))
         focal_length_mm = _flt(("FOCALLEN", "FOCALLENGTH"))
-        pixel_scale_arcsec = compute_pixel_scale_arcsec(
-            _flt(("XPIXSZ", "PIXSIZE1", "PIXELSIZE")),
-            focal_length_mm,
-        )
+        x_pix_um = _flt(("XPIXSZ", "PIXSIZE1", "PIXELSIZE"))
+        y_pix_um = _flt(("YPIXSZ", "PIXSIZE2"))
+        pixel_scale_arcsec = compute_pixel_scale_arcsec(x_pix_um, focal_length_mm)
+        fov_w_deg, fov_h_deg = compute_fov_deg(width, height, x_pix_um, y_pix_um, focal_length_mm)
+
+        def _raw_hdr(keys: Sequence[str]) -> object:
+            for k in keys:
+                if k in header and header[k] is not None:
+                    return header[k]
+                if k in primary_header and primary_header[k] is not None:
+                    return primary_header[k]
+            return None
+
+        ra_deg = None
+        for k in ("RA", "OBJCTRA", "CRVAL1", "TELRA"):
+            ra_deg = parse_ra_deg(_raw_hdr((k,)))
+            if ra_deg is not None:
+                break
+        dec_deg = None
+        for k in ("DEC", "OBJCTDEC", "CRVAL2", "TELDEC"):
+            dec_deg = parse_dec_deg(_raw_hdr((k,)))
+            if dec_deg is not None:
+                break
+
         obs_night = compute_observation_night(
             date_obs, sitelong=sitelong, fallback_mtime=mtime, file_name=path.name
         )
@@ -485,6 +623,11 @@ def load_fits_frame(
             rotator_deg=_flt(("ROTATOR", "ROTATANG", "CAMANGLE")),
             focus_pos=_int(("FOCUSPOS", "FOCPOS")),
             binning=_int(("XBINNING", "CCDXBIN")),
+            ra_deg=ra_deg,
+            dec_deg=dec_deg,
+            fov_w_deg=fov_w_deg,
+            fov_h_deg=fov_h_deg,
+            header_panel=_str(("PANEL", "MOSAIC")),
         )
         return parsed, raw_data
 

@@ -18,7 +18,5 @@ dist/
 data/
 
 # Local large test FITS fixtures (keep README.md tracked)
-test_samples/*.fits
-test_samples/*.fit
-test_samples/*.fts
-test_samples/*.xisf
+test_samples/*
+!test_samples/README.md

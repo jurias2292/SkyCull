@@ -55,6 +55,7 @@ class ThresholdConfig:
     sigma_multiplier: float = 2.5
     drift_compensation: bool = False
     drift_window: int = 9
+    reject_satellite_trails: bool = False
     target_group_key: str = ""
 
 
@@ -85,6 +86,8 @@ class SessionRecord:
     destination_dir: str = ""
     equipment_profile: str = "Default Rig"
     notes: str = ""
+    source_paths: list[str] = field(default_factory=list)
+    calibration_sources: dict[str, list[str]] = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
 
@@ -117,18 +120,26 @@ class FrameRecord:
     rotator_deg: float | None = None
     focus_pos: int | None = None
     binning: int | None = None
+    ra_deg: float | None = None
+    dec_deg: float | None = None
+    fov_w_deg: float | None = None
+    fov_h_deg: float | None = None
+    mosaic_panel: str = ""
     star_count: int | None = None
     median_adu: float | None = None
     bg_rms: float | None = None
     bg_spatial_std: float | None = None
     bg_peak_sigma: float | None = None
+    bg_noise_patchiness: float | None = None
     fwhm_px: float | None = None
     hfr_px: float | None = None
     eccentricity: float | None = None
     faint_cloud_score: float | None = None
+    quality_score: float | None = None
     status: str = "PENDING"
     status_locked: bool = False
     is_elongated: bool = False
+    has_satellite_trail: bool = False
     match_note: str = ""
     reject_reasons: list[str] = field(default_factory=list)
     analyzed_at: str = ""

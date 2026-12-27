@@ -86,8 +86,18 @@ class FilterIntegration:
 
 
 @dataclass(slots=True)
+class PanelIntegration:
+    """Per-panel mosaic integration statistics (populated only when >=2 panels exist)."""
+
+    panel_label: str  # e.g. "M 31 — Panel 1"
+    accepted_lights: int
+    rejected_lights: int
+    total_seconds: float
+
+
+@dataclass(slots=True)
 class SessionIntegrationStats:
-    """Aggregated session counts, date range, and per-filter integration totals."""
+    """Aggregated session counts, date range, and per-filter (plus optional per-panel) totals."""
 
     target_name: str
     total_lights: int
@@ -97,6 +107,7 @@ class SessionIntegrationStats:
     total_seconds: float
     nights: list[str]
     per_filter: list[FilterIntegration]
+    per_panel: list[PanelIntegration] = field(default_factory=list)
 
     @property
     def total_hours(self) -> float:
@@ -596,12 +607,83 @@ def organize_flats(
     )
 
 
+def _build_session_night_summary_rows(
+    frames: Sequence[FrameRecord],
+) -> tuple[list[str], list[list[object]]]:
+    headers = [
+        "obs_night",
+        "filter",
+        "total_lights",
+        "accepted_lights",
+        "rejected_lights",
+        "accepted_exposure_s",
+        "accepted_exposure_min",
+        "accepted_exposure_hr",
+        "median_stars",
+        "median_fwhm_px",
+        "median_cloud_score",
+        "median_quality_score",
+    ]
+    night_groups: dict[tuple[str, str], list[FrameRecord]] = defaultdict(list)
+    for frame in frames:
+        if frame.frame_type not in ("LIGHT", "UNKNOWN"):
+            continue
+        night = frame.obs_night or (frame.date_obs[:10] if frame.date_obs else "UNKNOWN")
+        flt = frame.filter_name or "NoFilter"
+        night_groups[(night, flt)].append(frame)
+
+    rows: list[list[object]] = []
+    for (night, flt), grp in sorted(night_groups.items()):
+        acc = [f for f in grp if f.status == "ACCEPTED"]
+        rej = [f for f in grp if f.status == "REJECTED"]
+        exp_s = sum(float(f.exposure_s or 0.0) for f in acc)
+        stars_vals = [float(f.star_count) for f in acc if f.star_count is not None]
+        fwhm_vals = [float(f.fwhm_px) for f in acc if f.fwhm_px is not None]
+        cloud_vals = [
+            float(f.faint_cloud_score) for f in acc if f.faint_cloud_score is not None
+        ]
+        qual_vals = [
+            float(f.quality_score) for f in acc if f.quality_score is not None
+        ]
+        rows.append(
+            [
+                night,
+                flt,
+                len(grp),
+                len(acc),
+                len(rej),
+                round(exp_s, 1),
+                round(exp_s / 60.0, 2),
+                round(exp_s / 3600.0, 4),
+                round(float(np.median(stars_vals)), 1) if stars_vals else "",
+                round(float(np.median(fwhm_vals)), 2) if fwhm_vals else "",
+                round(float(np.median(cloud_vals)), 2) if cloud_vals else "",
+                round(float(np.median(qual_vals)), 1) if qual_vals else "",
+            ]
+        )
+    return headers, rows
+
+
+def summary_csv_path_for(metrics_csv_path: str | Path) -> Path:
+    """Return the companion ``*_summary.csv`` path for a given metrics CSV output path."""
+    dest = Path(metrics_csv_path)
+    return dest.with_name(f"{dest.stem}_summary{dest.suffix or '.csv'}")
+
+
 def export_metrics_csv(
     frames: Sequence[FrameRecord],
     output_path: str | Path,
     session: SessionRecord | None = None,
+    *,
+    include_summary_footer: bool = False,
+    write_separate_summary: bool = True,
 ) -> Path:
-    """Export all frame metrics (accepted & rejected) plus per-night summaries to UTF-8 CSV."""
+    """Export strictly tabular, machine-readable frame metrics (with ``quality_score``) to UTF-8 CSV.
+
+    By default (``include_summary_footer=False``, ``write_separate_summary=True``), the main
+    CSV contains ONLY clean per-frame rows so pandas/Excel parse every numeric column cleanly,
+    and per-night summaries are written to a companion ``<stem>_summary.csv`` file.
+    """
     dest = Path(output_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -612,6 +694,7 @@ def export_metrics_csv(
         "obs_night",
         "date_obs",
         "target",
+        "mosaic_panel",
         "filter",
         "exposure_s",
         "gain",
@@ -620,14 +703,18 @@ def export_metrics_csv(
         "star_count",
         "median_adu",
         "bg_rms",
+        "bg_noise_patchiness",
         "fwhm_px",
         "hfr_px",
         "eccentricity",
         "faint_cloud_score",
+        "quality_score",
         "status",
         "status_locked",
         "reject_reasons",
     ]
+
+    summary_headers, summary_rows = _build_session_night_summary_rows(frames)
 
     with dest.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
@@ -641,6 +728,7 @@ def export_metrics_csv(
                     frame.obs_night,
                     frame.date_obs,
                     frame.target_name,
+                    frame.mosaic_panel,
                     frame.filter_name,
                     frame.exposure_s if frame.exposure_s is not None else "",
                     frame.gain if frame.gain is not None else "",
@@ -649,68 +737,33 @@ def export_metrics_csv(
                     frame.star_count if frame.star_count is not None else "",
                     frame.median_adu if frame.median_adu is not None else "",
                     frame.bg_rms if frame.bg_rms is not None else "",
+                    frame.bg_noise_patchiness if frame.bg_noise_patchiness is not None else "",
                     frame.fwhm_px if frame.fwhm_px is not None else "",
                     frame.hfr_px if frame.hfr_px is not None else "",
                     frame.eccentricity if frame.eccentricity is not None else "",
                     frame.faint_cloud_score if frame.faint_cloud_score is not None else "",
+                    frame.quality_score if frame.quality_score is not None else "",
                     frame.status,
                     "1" if frame.status_locked else "0",
                     "; ".join(frame.reject_reasons),
                 ]
             )
 
-        # Blank separator followed by Session Night Summaries
-        writer.writerow([])
-        session_label = session.name if session is not None else "Current Session"
-        writer.writerow(["SESSION_NIGHT_SUMMARY", session_label])
-        writer.writerow(
-            [
-                "obs_night",
-                "filter",
-                "total_lights",
-                "accepted_lights",
-                "rejected_lights",
-                "accepted_exposure_s",
-                "accepted_exposure_min",
-                "accepted_exposure_hr",
-                "median_stars",
-                "median_fwhm_px",
-                "median_cloud_score",
-            ]
-        )
+        if include_summary_footer:
+            writer.writerow([])
+            session_label = session.name if session is not None else "Current Session"
+            writer.writerow(["SESSION_NIGHT_SUMMARY", session_label])
+            writer.writerow(summary_headers)
+            for s_row in summary_rows:
+                writer.writerow(s_row)
 
-        night_groups: dict[tuple[str, str], list[FrameRecord]] = defaultdict(list)
-        for frame in frames:
-            if frame.frame_type not in ("LIGHT", "UNKNOWN"):
-                continue
-            night = frame.obs_night or (frame.date_obs[:10] if frame.date_obs else "UNKNOWN")
-            flt = frame.filter_name or "NoFilter"
-            night_groups[(night, flt)].append(frame)
-
-        for (night, flt), grp in sorted(night_groups.items()):
-            acc = [f for f in grp if f.status == "ACCEPTED"]
-            rej = [f for f in grp if f.status == "REJECTED"]
-            exp_s = sum(float(f.exposure_s or 0.0) for f in acc)
-            stars_vals = [float(f.star_count) for f in acc if f.star_count is not None]
-            fwhm_vals = [float(f.fwhm_px) for f in acc if f.fwhm_px is not None]
-            cloud_vals = [
-                float(f.faint_cloud_score) for f in acc if f.faint_cloud_score is not None
-            ]
-            writer.writerow(
-                [
-                    night,
-                    flt,
-                    len(grp),
-                    len(acc),
-                    len(rej),
-                    round(exp_s, 1),
-                    round(exp_s / 60.0, 2),
-                    round(exp_s / 3600.0, 4),
-                    round(float(np.median(stars_vals)), 1) if stars_vals else "",
-                    round(float(np.median(fwhm_vals)), 2) if fwhm_vals else "",
-                    round(float(np.median(cloud_vals)), 2) if cloud_vals else "",
-                ]
-            )
+    if write_separate_summary:
+        sum_dest = summary_csv_path_for(dest)
+        with sum_dest.open("w", newline="", encoding="utf-8") as sfh:
+            swriter = csv.writer(sfh)
+            swriter.writerow(summary_headers)
+            for s_row in summary_rows:
+                swriter.writerow(s_row)
 
     logger.info("Exported metrics CSV (%d frames) to %s", len(frames), dest)
     return dest
@@ -766,6 +819,31 @@ def compute_integration_stats(
         )
 
     total_seconds = sum(item.total_seconds for item in per_filter)
+
+    # Multi-panel mosaic breakdown (only populated when >=2 panels are detected; single-panel stays empty)
+    by_panel: dict[str, list[FrameRecord]] = defaultdict(list)
+    for frame in lights:
+        panel = (frame.mosaic_panel or "").strip()
+        if panel:
+            tgt = (frame.target_name or target or "").strip()
+            lbl = f"{tgt} — {panel}" if tgt else panel
+            by_panel[lbl].append(frame)
+
+    per_panel: list[PanelIntegration] = []
+    if len(by_panel) >= 2:
+        for lbl in sorted(by_panel.keys()):
+            grp = by_panel[lbl]
+            acc_grp = [f for f in grp if f.status == "ACCEPTED"]
+            rej_grp = [f for f in grp if f.status == "REJECTED"]
+            per_panel.append(
+                PanelIntegration(
+                    panel_label=lbl,
+                    accepted_lights=len(acc_grp),
+                    rejected_lights=len(rej_grp),
+                    total_seconds=sum(float(f.exposure_s or 0.0) for f in acc_grp),
+                )
+            )
+
     return SessionIntegrationStats(
         target_name=target,
         total_lights=len(lights),
@@ -775,6 +853,7 @@ def compute_integration_stats(
         total_seconds=total_seconds,
         nights=sorted(nights_set),
         per_filter=per_filter,
+        per_panel=per_panel,
     )
 
 
@@ -829,6 +908,14 @@ def format_astrobin_summary(
     else:
         lines.append("  - (No accepted frames loaded yet)")
 
+    if stats.per_panel:
+        lines.append("Integration by Mosaic Panel:")
+        for p_item in stats.per_panel:
+            lines.append(
+                f"  - {p_item.panel_label}: {_format_duration_hm(p_item.total_seconds)} "
+                f"[{p_item.accepted_lights} accepted / {p_item.rejected_lights} rejected]"
+            )
+
     lines.extend(
         [
             "",
@@ -872,6 +959,13 @@ def format_social_summary(
             else:
                 parts.append(f"{item.filter_name}: {item.frame_count}f ({item.total_seconds / 60.0:.0f}m)")
         lines.append("Filters: " + ", ".join(parts))
+
+    if stats.per_panel:
+        p_parts = [
+            f"{p.panel_label}: {p.accepted_lights}f ({p.total_seconds / 60.0:.0f}m)"
+            for p in stats.per_panel
+        ]
+        lines.append("Panels: " + ", ".join(p_parts))
 
     gear_parts = [
         p

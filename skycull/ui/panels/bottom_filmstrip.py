@@ -6,9 +6,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt, Signal
 from PySide6.QtGui import QImage, QMouseEvent, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from skycull.core.analyzer import format_target_with_panel
 from skycull.core.models import FrameRecord
 from skycull.ui.theme import PALETTE
 
@@ -31,6 +33,10 @@ def _classify_reject_reason(reason: str, frame: FrameRecord) -> tuple[int, str]:
         return (1, "Extreme Gradient")
     if "obstruction" in low:
         return (1, "Obstruction")
+    if "satellite" in low or "airplane" in low:
+        return (2, "Satellite Trail")
+    if "patchy" in low or "noisy sky" in low:
+        return (2, "Patchy Sky")
     if "faint cloud" in low or "cloud" in low:
         return (2, "Light Clouds")
     if "high median" in low or "drift baseline" in low:
@@ -123,8 +129,8 @@ def _thumb_to_pixmap(
 
 
 def _fallback_thumb_label(frame: FrameRecord) -> str:
-    """Display 'Object · Filter' when no stretched thumbnail is available yet."""
-    obj = (frame.target_name or "").strip()
+    """Display 'Object [— Panel N] · Filter' when no stretched thumbnail is available yet."""
+    obj = format_target_with_panel(frame)
     flt = (frame.filter_name or "").strip()
     if obj and flt:
         return f"{obj} · {flt}"
@@ -169,7 +175,23 @@ class FilmstripCard(QFrame):
         )
         self.set_thumbnail(thumbnail)
 
-        # Top-right overlay badge for elongated accepted frames (rejected frames use reason_badge below)
+        # Subtle top-left mosaic panel pill (hidden for single-panel sessions)
+        self.panel_badge = QLabel(frame.mosaic_panel or "", self.thumb_lbl)
+        self.panel_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.panel_badge.setStyleSheet(
+            "background-color: rgba(15, 29, 46, 225); color: #bae6fd; "
+            f"border: 1px solid {PALETTE['accent']}; border-radius: 6px; "
+            "padding: 0px 5px; font-size: 6.8pt; font-weight: 700;"
+        )
+        self.panel_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.panel_badge.setFixedHeight(16)
+        self.panel_badge.adjustSize()
+        self.panel_badge.move(3, 3)
+        self.panel_badge.setVisible(bool((frame.mosaic_panel or "").strip()))
+        self.panel_badge.raise_()
+
+        # Yellow banners render ONLY on REJECTED cards (via reason_badge next to REJECT);
+        # keep elongated_badge hidden on accepted cards so no stale yellow badges remain.
         self.elongated_badge = QLabel("Elongated", self.thumb_lbl)
         self.elongated_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.elongated_badge.setStyleSheet(
@@ -180,9 +202,7 @@ class FilmstripCard(QFrame):
         self.elongated_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.elongated_badge.setFixedSize(62, 16)
         self.elongated_badge.move(117, 3)
-        self.elongated_badge.setVisible(
-            bool(frame.is_elongated) and (frame.status or "").upper() != "REJECTED"
-        )
+        self.elongated_badge.setVisible(False)
         self.elongated_badge.raise_()
 
         short_name = frame.file_name or f"Frame #{frame_id}"
@@ -224,9 +244,14 @@ class FilmstripCard(QFrame):
         layout.addLayout(bottom_row)
 
     def update_frame(self, frame: FrameRecord, thumbnail: ThumbSource | None = None) -> None:
-        """Refresh status, rejection reason banner, star count, and optional thumbnail in-place."""
+        """Refresh status, mosaic panel badge, rejection reason banner, star count, and thumbnail in-place."""
         self._frame = frame
         self.meta_lbl.setText(f"★{frame.star_count}" if frame.star_count is not None else "—")
+        panel_txt = (frame.mosaic_panel or "").strip()
+        self.panel_badge.setText(panel_txt)
+        self.panel_badge.adjustSize()
+        self.panel_badge.setFixedHeight(16)
+        self.panel_badge.setVisible(bool(panel_txt))
         if thumbnail is not None and not self.has_pixmap():
             self.set_thumbnail(thumbnail)
         self.set_status(frame.status)
@@ -262,18 +287,17 @@ class FilmstripCard(QFrame):
             "border-radius: 8px; padding: 1px 6px; font-size: 7.2pt; font-weight: 700;"
         )
 
-        # Sync the yellow rejection-reason banner for all auto-rejected frames
+        # Sync the yellow rejection-reason banner strictly for REJECTED frames only
         banner_text, tooltip_text = summarize_rejection_reasons(self._frame)
+        self.elongated_badge.setVisible(False)
         if norm == "REJECTED" and banner_text:
             self.reason_badge.setText(banner_text)
             self.reason_badge.setToolTip(tooltip_text)
             self.reason_badge.setVisible(True)
-            self.elongated_badge.setVisible(False)
         else:
             self.reason_badge.setText("")
             self.reason_badge.setToolTip("")
             self.reason_badge.setVisible(False)
-            self.elongated_badge.setVisible(bool(self._frame.is_elongated) and norm != "REJECTED")
 
     def set_selected(self, selected: bool) -> None:
         self.setProperty("selected", selected)
@@ -316,6 +340,9 @@ class BottomFilmstripPanel(QWidget):
         self._cards: dict[int, FilmstripCard] = {}
         self._selected_id: int | None = None
         self._active_filter = "ALL"
+        self._active_panel_filter = ""
+        self._scroll_anim: QPropertyAnimation | None = None
+        self._last_scroll_target: int | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -328,6 +355,14 @@ class BottomFilmstripPanel(QWidget):
         title.setProperty("role", "sectionHeader")
         self.counts_lbl = QLabel("Total: 0  |  Accepted: 0  |  Rejected: 0")
         self.counts_lbl.setProperty("role", "muted")
+
+        # Multi-panel mosaic filter dropdown (hidden automatically for single-panel sessions)
+        self.panel_filter_combo = QComboBox()
+        self.panel_filter_combo.addItem("All Panels", "")
+        self.panel_filter_combo.setMinimumWidth(145)
+        self.panel_filter_combo.setToolTip("Filter the filmstrip carousel by detected mosaic panel.")
+        self.panel_filter_combo.currentIndexChanged.connect(self._on_panel_filter_changed)
+        self.panel_filter_combo.setVisible(False)
 
         self.filter_all_btn = QPushButton("All")
         self.filter_acc_btn = QPushButton("Accepted")
@@ -345,6 +380,7 @@ class BottomFilmstripPanel(QWidget):
         header.addSpacing(12)
         header.addWidget(self.counts_lbl)
         header.addStretch(1)
+        header.addWidget(self.panel_filter_combo)
         header.addWidget(self.filter_all_btn)
         header.addWidget(self.filter_acc_btn)
         header.addWidget(self.filter_rej_btn)
@@ -381,6 +417,40 @@ class BottomFilmstripPanel(QWidget):
     def wheelEvent(self, event: QWheelEvent) -> None:
         self.scroll_area.wheelEvent(event)
 
+    def _on_panel_filter_changed(self, _index: int) -> None:
+        data = self.panel_filter_combo.currentData()
+        self._active_panel_filter = str(data or "")
+        self._rebuild_cards()
+
+    def _sync_panel_filter_choices(self) -> None:
+        panel_labels: list[str] = []
+        seen: set[str] = set()
+        for f in self._frames:
+            if (f.mosaic_panel or "").strip():
+                lbl = format_target_with_panel(f)
+                if lbl not in seen:
+                    seen.add(lbl)
+                    panel_labels.append(lbl)
+
+        prev = self._active_panel_filter
+        self.panel_filter_combo.blockSignals(True)
+        try:
+            self.panel_filter_combo.clear()
+            self.panel_filter_combo.addItem("All Panels", "")
+            for lbl in panel_labels:
+                self.panel_filter_combo.addItem(lbl, lbl)
+            if len(panel_labels) >= 2:
+                idx = self.panel_filter_combo.findData(prev)
+                self.panel_filter_combo.setCurrentIndex(idx if idx >= 0 else 0)
+                self._active_panel_filter = str(self.panel_filter_combo.currentData() or "")
+                self.panel_filter_combo.setVisible(True)
+            else:
+                self._active_panel_filter = ""
+                self.panel_filter_combo.setCurrentIndex(0)
+                self.panel_filter_combo.setVisible(False)
+        finally:
+            self.panel_filter_combo.blockSignals(False)
+
     def _set_filter(self, mode: str) -> None:
         self._active_filter = mode
         self.filter_all_btn.setChecked(mode == "ALL")
@@ -397,6 +467,7 @@ class BottomFilmstripPanel(QWidget):
         self._frames = list(frames)
         if thumbnails is not None:
             self._thumbnails = dict(thumbnails)
+        self._sync_panel_filter_choices()
         accepted = sum(1 for f in self._frames if f.status == "ACCEPTED")
         rejected = sum(1 for f in self._frames if f.status == "REJECTED")
         self.counts_lbl.setText(
@@ -425,7 +496,11 @@ class BottomFilmstripPanel(QWidget):
         visible = [
             (idx, frame)
             for idx, frame in enumerate(self._frames)
-            if self._active_filter == "ALL" or frame.status == self._active_filter
+            if (self._active_filter == "ALL" or frame.status == self._active_filter)
+            and (
+                not self._active_panel_filter
+                or format_target_with_panel(frame) == self._active_panel_filter
+            )
         ]
         visible_ids = [(frame.id if frame.id is not None else idx) for idx, frame in visible]
 
@@ -465,11 +540,82 @@ class BottomFilmstripPanel(QWidget):
             self._strip_container.setUpdatesEnabled(True)
 
     def _on_card_clicked(self, frame_id: int) -> None:
-        self.select_frame(frame_id)
+        self.select_frame(frame_id, ensure_visible=False)
         self.frame_selected.emit(frame_id)
 
-    def select_frame(self, frame_id: int | None) -> None:
-        """Highlight the card matching ``frame_id`` without re-emitting selection."""
+    def _center_card_in_view(self, card: FilmstripCard) -> None:
+        """Smoothly scroll the horizontal carousel so ``card`` is centered with its neighbors."""
+        self._strip_layout.activate()
+        self._strip_container.adjustSize()
+        hbar = self.scroll_area.horizontalScrollBar()
+        viewport_w = self.scroll_area.viewport().width()
+        if viewport_w <= 0:
+            return
+        card_center_x = card.x() + (card.width() // 2)
+        target = max(hbar.minimum(), min(hbar.maximum(), card_center_x - (viewport_w // 2)))
+        self._last_scroll_target = target
+
+        if self._scroll_anim is not None:
+            self._scroll_anim.stop()
+            self._scroll_anim.deleteLater()
+            self._scroll_anim = None
+
+        if not self.isVisible() or hbar.value() == target:
+            hbar.setValue(target)
+            return
+
+        anim = QPropertyAnimation(hbar, b"value", self)
+        anim.setDuration(180)
+        anim.setStartValue(hbar.value())
+        anim.setEndValue(target)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._scroll_anim = anim
+        anim.start()
+
+    def select_frame(self, frame_id: int | None, *, ensure_visible: bool = False) -> None:
+        """Highlight ``frame_id`` without re-emitting selection; optionally reveal & center it.
+
+        When ``ensure_visible=True`` (used when clicking a dot on the Median vs. Star Count
+        scatter plot), if the frame is hidden by the active status or mosaic panel filter,
+        the carousel automatically switches to show it and smoothly scrolls to center it.
+        """
         self._selected_id = frame_id
+        if ensure_visible and frame_id is not None and frame_id not in self._cards:
+            # Find the frame in self._frames and relax any filter hiding it
+            target_frame: FrameRecord | None = None
+            for idx, frame in enumerate(self._frames):
+                fid = frame.id if frame.id is not None else idx
+                if fid == frame_id:
+                    target_frame = frame
+                    break
+            if target_frame is not None:
+                need_rebuild = False
+                if self._active_filter != "ALL" and target_frame.status != self._active_filter:
+                    self._active_filter = "ALL"
+                    self.filter_all_btn.setChecked(True)
+                    self.filter_acc_btn.setChecked(False)
+                    self.filter_rej_btn.setChecked(False)
+                    need_rebuild = True
+                if (
+                    self._active_panel_filter
+                    and format_target_with_panel(target_frame) != self._active_panel_filter
+                ):
+                    self._active_panel_filter = ""
+                    self.panel_filter_combo.blockSignals(True)
+                    try:
+                        self.panel_filter_combo.setCurrentIndex(0)
+                    finally:
+                        self.panel_filter_combo.blockSignals(False)
+                    need_rebuild = True
+                if need_rebuild:
+                    self._rebuild_cards()
+
+        selected_card: FilmstripCard | None = None
         for fid, card in self._cards.items():
-            card.set_selected(fid == frame_id)
+            is_sel = fid == frame_id
+            card.set_selected(is_sel)
+            if is_sel:
+                selected_card = card
+
+        if ensure_visible and selected_card is not None:
+            self._center_card_in_view(selected_card)

@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 11
 
 MigrationFn = Callable[[sqlite3.Connection], None]
 
@@ -181,6 +181,82 @@ def _migrate_v7_flat_matcher_metadata(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE frames ADD COLUMN {col_name} {col_def};")
 
 
+def _migrate_v8_mosaic_panel_metadata(conn: sqlite3.Connection) -> None:
+    """Add celestial pointing (RA/DEC), FOV dimensions, and mosaic_panel columns idempotently."""
+    existing_cols = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(frames);").fetchall()
+    }
+    additions = (
+        ("ra_deg", "REAL"),
+        ("dec_deg", "REAL"),
+        ("fov_w_deg", "REAL"),
+        ("fov_h_deg", "REAL"),
+        ("mosaic_panel", "TEXT NOT NULL DEFAULT ''"),
+    )
+    for col_name, col_def in additions:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE frames ADD COLUMN {col_name} {col_def};")
+
+
+def _migrate_v9_satellite_trail_flag(conn: sqlite3.Connection) -> None:
+    """Add has_satellite_trail column to frames idempotently for optional trail rejection."""
+    existing_cols = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(frames);").fetchall()
+    }
+    if "has_satellite_trail" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE frames ADD COLUMN has_satellite_trail INTEGER NOT NULL DEFAULT 0;"
+        )
+
+
+def _migrate_v10_quality_and_patchiness(conn: sqlite3.Connection) -> None:
+    """Add bg_noise_patchiness and quality_score columns to frames idempotently."""
+    existing_cols = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(frames);").fetchall()
+    }
+    additions = (
+        ("bg_noise_patchiness", "REAL"),
+        ("quality_score", "REAL"),
+    )
+    for col_name, col_def in additions:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE frames ADD COLUMN {col_name} {col_def};")
+
+
+def _migrate_v11_session_sources_json(conn: sqlite3.Connection) -> None:
+    """Add sources_json column to sessions and backfill existing sessions cleanly."""
+    import json
+
+    existing_cols = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(sessions);").fetchall()
+    }
+    if "sources_json" not in existing_cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN sources_json TEXT NOT NULL DEFAULT '{}';")
+
+    # Backfill existing sessions using origin_dir + distinct session_nights.source_dir
+    rows = conn.execute("SELECT id, origin_dir, sources_json FROM sessions;").fetchall()
+    for sid, origin_dir, raw_json in rows:
+        if raw_json and raw_json.strip() not in ("", "{}", "[]"):
+            continue
+        night_dirs = [
+            str(r[0]).strip()
+            for r in conn.execute(
+                "SELECT DISTINCT source_dir FROM session_nights WHERE session_id = ? AND source_dir != '';",
+                (sid,),
+            ).fetchall()
+            if r[0] and str(r[0]).strip()
+        ]
+        sources: list[str] = []
+        seen: set[str] = set()
+        for candidate in ([str(origin_dir or "").strip()] + night_dirs):
+            if candidate and candidate.lower() not in seen:
+                seen.add(candidate.lower())
+                sources.append(candidate)
+        if sources:
+            payload = json.dumps({"lights": sources, "calibration": {}}, ensure_ascii=False)
+            conn.execute("UPDATE sessions SET sources_json = ? WHERE id = ?;", (payload, sid))
+
+
 MIGRATIONS: tuple[tuple[int, str, MigrationFn], ...] = (
     (1, "Initial SkyCull schema (sessions, session_nights, frames, app_settings)", _migrate_v1_initial),
     (2, "Add obs_night, bayer_pattern, and bg_spatial_std columns to frames", _migrate_v2_frame_analysis_columns),
@@ -189,6 +265,10 @@ MIGRATIONS: tuple[tuple[int, str, MigrationFn], ...] = (
     (5, "Add telescope_name column to frames for equipment/header telescope rename tokens", _migrate_v5_telescope_name),
     (6, "Add pixel_scale_arcsec column to frames for image-scale & FWHM arcsecond readout", _migrate_v6_pixel_scale_arcsec),
     (7, "Add camera_name, focal_length_mm, rotator_deg, focus_pos, and binning columns for Smart Flat Matching", _migrate_v7_flat_matcher_metadata),
+    (8, "Add ra_deg, dec_deg, fov_w_deg, fov_h_deg, and mosaic_panel columns for multi-panel mosaics", _migrate_v8_mosaic_panel_metadata),
+    (9, "Add has_satellite_trail column to frames for optional satellite/airplane trail rejection", _migrate_v9_satellite_trail_flag),
+    (10, "Add bg_noise_patchiness and quality_score columns for localized sky noise checks and 0-100 ranking", _migrate_v10_quality_and_patchiness),
+    (11, "Add sources_json column to sessions for full multi-source staging queue persistence", _migrate_v11_session_sources_json),
 )
 
 

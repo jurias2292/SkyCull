@@ -1,6 +1,6 @@
 {
-  "version": "1.2.1",
+  "version": "1.3.0",
   "release_date": "2026-12-27",
   "download_url": "https://github.com/jurias2292/SkyCull/releases/latest",
-  "notes": "Guided 4-step workflow (Load Frames -> Auto-Filter -> Review -> Export), unified drag-and-drop multi-source staging queue, plain-English carousel rejection banners, top-bar Rig/Sessions/Target Progress tools, privacy-safe GitHub update checker with explicit feedback, auto-wrapping right pane, and zero-flash in-place Auto-Filter updates."
+  "notes": "FOV-aware multi-panel mosaic clustering with per-panel baselines, per-night drift trendline, patchy-sky noise variance & twilight sky-glow handling, optional satellite trail rejection, continuous 0-100 quality_score, graph-to-carousel auto-reveal and centering, clean tabular CSV + companion summary CSV, native Windows multi-folder picker, and full multi-source session save/reload."
 }

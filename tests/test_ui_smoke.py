@@ -46,7 +46,7 @@ def test_main_window_boots_and_syncs_frame_selection(qapp: QApplication, tmp_pat
     window = MainWindow(paths=paths, db=db, profile_store=store)
 
     assert window.windowTitle() == "SkyCull"
-    assert APP_VERSION == "1.2.1"
+    assert APP_VERSION == "1.3.0"
     assert window.right_panel.current_operation_mode() == "COPY"
     assert window.right_panel.open_dest_btn.isEnabled() is False
     assert get_asset_path("skycull_icon.ico").is_file()
@@ -99,6 +99,7 @@ def test_main_window_boots_and_syncs_frame_selection(qapp: QApplication, tmp_pat
         "ecc",
         "cloud",
         "obstruction",
+        "satellites",
     }
     assert all(btn.toolTip() for btn in window.left_panel._help_buttons.values())
 
@@ -686,7 +687,9 @@ def test_advanced_culling_ui_controls_reference_cutoff_and_elongated_badges(
         assert card3.reason_badge.isHidden() is False
         assert card3.reason_badge.text() != ""
     else:
-        assert card3.elongated_badge.isHidden() is False
+        # Accepted cards must never show yellow carousel banners
+        assert card3.reason_badge.isHidden() is True
+        assert card3.elongated_badge.isHidden() is True
     assert window.filmstrip_panel._cards[1].elongated_badge.isHidden() is True
     assert window.filmstrip_panel._cards[1].reason_badge.isHidden() is True
 

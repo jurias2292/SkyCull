@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from skycull.core.analyzer import format_target_with_panel
 from skycull.core.models import FrameRecord
 from skycull.ui.theme import PALETTE
 
@@ -486,61 +487,66 @@ class CenterInspectorPanel(QWidget):
             "faint_cloud": ("max_faint_cloud", "≤", "Use this frame's Faint-Cloud Score as Max Faint-Cloud cutoff"),
         }
 
-        fields = [
-            ("target", "Target"),
-            ("filter", "Filter"),
-            ("exposure", "Exposure"),
-            ("gain_offset", "Gain / Offset"),
-            ("temp", "Sensor Temp"),
-            ("date_obs", "Date / Time"),
-            ("obs_night", "Night"),
-            ("stars", "Star Count"),
-            ("median", "Median ADU"),
-            ("rms", "RMS / BG"),
-            ("fwhm_hfr", "FWHM / HFR"),
-            ("eccentricity", "Eccentricity"),
-            ("faint_cloud", "Faint-Cloud"),
-            ("peak_sigma", "Peak Grad (σ)"),
+        row_fields = [
+            [
+                ("target", "Target"),
+                ("filter", "Filter"),
+                ("exposure", "Exposure"),
+                ("gain_offset", "Gain / Offset"),
+                ("temp", "Sensor Temp"),
+                ("date_obs", "Date / Time"),
+                ("obs_night", "Night"),
+                ("quality", "Quality (0–100)"),
+            ],
+            [
+                ("stars", "Star Count"),
+                ("median", "Median ADU"),
+                ("rms", "RMS / BG"),
+                ("fwhm_hfr", "FWHM / HFR"),
+                ("eccentricity", "Eccentricity"),
+                ("faint_cloud", "Faint-Cloud"),
+                ("peak_sigma", "Peak Grad (σ)"),
+            ],
         ]
-        for idx, (key, caption) in enumerate(fields):
-            row = (idx // 7) * 2
-            col = idx % 7
-            cap_lbl = QLabel(caption)
-            cap_lbl.setProperty("role", "muted")
-            val_lbl = QLabel("—")
-            val_lbl.setProperty("role", "mono")
+        for r_idx, row_spec in enumerate(row_fields):
+            row = r_idx * 2
+            for col, (key, caption) in enumerate(row_spec):
+                cap_lbl = QLabel(caption)
+                cap_lbl.setProperty("role", "muted")
+                val_lbl = QLabel("—")
+                val_lbl.setProperty("role", "mono")
 
-            if key in cutoff_spec:
-                metric_key, symbol, tip = cutoff_spec[key]
-                cap_row = QHBoxLayout()
-                cap_row.setContentsMargins(0, 0, 0, 0)
-                cap_row.setSpacing(3)
-                cap_row.addWidget(cap_lbl)
-                btn = QToolButton()
-                btn.setText(symbol)
-                btn.setFixedSize(16, 16)
-                btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                btn.setToolTip(tip)
-                btn.setStyleSheet(
-                    f"QToolButton {{ background-color: {PALETTE['bg_input']}; color: {PALETTE['accent']}; "
-                    f"border: 1px solid {PALETTE['border_strong']}; border-radius: 3px; "
-                    "font-size: 7.5pt; font-weight: 700; padding: 0px; }"
-                    f"QToolButton:hover {{ border-color: {PALETTE['accent']}; background-color: {PALETTE['bg_hover']}; }}"
-                    f"QToolButton:disabled {{ color: {PALETTE['text_muted']}; border-color: {PALETTE['border']}; }}"
-                )
-                btn.setEnabled(False)
-                btn.clicked.connect(
-                    lambda _checked=False, mk=metric_key: self.request_cutoff_from_current_frame(mk)
-                )
-                self._cutoff_buttons[metric_key] = btn
-                cap_row.addWidget(btn)
-                cap_row.addStretch(1)
-                grid.addLayout(cap_row, row, col)
-            else:
-                grid.addWidget(cap_lbl, row, col)
+                if key in cutoff_spec:
+                    metric_key, symbol, tip = cutoff_spec[key]
+                    cap_row = QHBoxLayout()
+                    cap_row.setContentsMargins(0, 0, 0, 0)
+                    cap_row.setSpacing(3)
+                    cap_row.addWidget(cap_lbl)
+                    btn = QToolButton()
+                    btn.setText(symbol)
+                    btn.setFixedSize(16, 16)
+                    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    btn.setToolTip(tip)
+                    btn.setStyleSheet(
+                        f"QToolButton {{ background-color: {PALETTE['bg_input']}; color: {PALETTE['accent']}; "
+                        f"border: 1px solid {PALETTE['border_strong']}; border-radius: 3px; "
+                        "font-size: 7.5pt; font-weight: 700; padding: 0px; }"
+                        f"QToolButton:hover {{ border-color: {PALETTE['accent']}; background-color: {PALETTE['bg_hover']}; }}"
+                        f"QToolButton:disabled {{ color: {PALETTE['text_muted']}; border-color: {PALETTE['border']}; }}"
+                    )
+                    btn.setEnabled(False)
+                    btn.clicked.connect(
+                        lambda _checked=False, mk=metric_key: self.request_cutoff_from_current_frame(mk)
+                    )
+                    self._cutoff_buttons[metric_key] = btn
+                    cap_row.addWidget(btn)
+                    cap_row.addStretch(1)
+                    grid.addLayout(cap_row, row, col)
+                else:
+                    grid.addWidget(cap_lbl, row, col)
 
-            grid.addWidget(val_lbl, row + 1, col)
-            self._metric_labels[key] = val_lbl
+                grid.addWidget(val_lbl, row + 1, col)
+                self._metric_labels[key] = val_lbl
 
         layout.addLayout(header)
         layout.addWidget(self.reject_reason_lbl)
@@ -783,7 +789,7 @@ class CenterInspectorPanel(QWidget):
             self.reject_reason_lbl.setVisible(False)
             self.match_note_lbl.setVisible(False)
 
-        self._metric_labels["target"].setText(frame.target_name or "—")
+        self._metric_labels["target"].setText(format_target_with_panel(frame) or "—")
         self._metric_labels["filter"].setText(frame.filter_name or "—")
         self._metric_labels["exposure"].setText(
             f"{frame.exposure_s:.1f}s" if frame.exposure_s is not None else "—"
@@ -798,6 +804,24 @@ class CenterInspectorPanel(QWidget):
             frame.date_obs[:19].replace("T", " ") if frame.date_obs else "—"
         )
         self._metric_labels["obs_night"].setText(frame.obs_night or "—")
+        q_lbl = self._metric_labels["quality"]
+        if frame.quality_score is not None:
+            q_val = float(frame.quality_score)
+            q_lbl.setText(f"{q_val:.1f} / 100")
+            q_lbl.setToolTip(
+                "Weighted quality score (0–100): 30% Star Count · 30% FWHM/HFR · "
+                "20% Roundness · 20% Sky Clarity"
+            )
+            if q_val >= 80.0:
+                q_lbl.setStyleSheet(f"color: {PALETTE['accept']}; font-weight: 700;")
+            elif q_val >= 55.0:
+                q_lbl.setStyleSheet(f"color: {PALETTE['warn']}; font-weight: 700;")
+            else:
+                q_lbl.setStyleSheet(f"color: {PALETTE['reject']}; font-weight: 700;")
+        else:
+            q_lbl.setText("—")
+            q_lbl.setToolTip("")
+            q_lbl.setStyleSheet("")
         self._metric_labels["stars"].setText(
             str(frame.star_count) if frame.star_count is not None else "—"
         )

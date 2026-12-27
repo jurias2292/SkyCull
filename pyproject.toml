@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "skycull"
-version = "1.2.1"
+version = "1.3.0"
 description = "Offline FITS pre-processing, sub-exposure culling, and multi-night session triage for astrophotography."
 requires-python = ">=3.11"
 dependencies = [

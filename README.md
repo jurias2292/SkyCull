@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jurias2292/SkyCull/releases/download/v1.2.1/SkyCull-v1.2.1-Windows.zip"><strong>⬇ Download Latest Version (v1.2.1 — Windows Portable ZIP)</strong></a>
+  <a href="https://github.com/jurias2292/SkyCull/releases/download/v1.3.0/SkyCull-v1.3.0-Windows.zip"><strong>⬇ Download Latest Version (v1.3.0 — Windows Portable ZIP)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/jurias2292/SkyCull/releases/latest">Latest Release Notes</a>
   &nbsp;·&nbsp;
@@ -35,7 +35,7 @@
 
 SkyCull is distributed as a **portable Windows application**—no installer, admin privileges, or Python environment required.
 
-1. Download the latest release (**[`SkyCull-v1.2.1-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.1/SkyCull-v1.2.1-Windows.zip)**) or pick a specific version from the [Versions & Downloads](#versions--downloads) table below.
+1. Download the latest release (**[`SkyCull-v1.3.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.3.0/SkyCull-v1.3.0-Windows.zip)**) or pick a specific version from the [Versions & Downloads](#versions--downloads) table below.
 2. Extract the ZIP archive into any folder you choose (for example, `SkyCull\`).
 3. Double-click **`SkyCull.exe`** to launch.
 4. **Windows SmartScreen prompt:** Because this portable release is unsigned, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **`More info`** → **`Run anyway`** to start SkyCull.
@@ -49,7 +49,8 @@ The newest recommended version is always listed first. Older versions remain ava
 
 | Version | Status | Release Date | Portable Windows Download | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **`v1.2.1`** | **Latest (Recommended)** | 2026-12-27 | **[`SkyCull-v1.2.1-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.1/SkyCull-v1.2.1-Windows.zip)** | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.1) — Guided 4-step workflow (`Load Frames → Auto-Filter → Review → Export`), unified drag-and-drop multi-source staging queue, plain-English carousel rejection banners, top-bar Rig/Sessions/Target Progress tools, privacy-safe GitHub update checker, right-pane auto-wrap, and zero-flash in-place Auto-Filter updates |
+| **`v1.3.0`** | **Latest (Recommended)** | 2026-12-27 | **[`SkyCull-v1.3.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.3.0/SkyCull-v1.3.0-Windows.zip)** | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.3.0) — FOV-aware multi-panel mosaic clustering with per-panel baselines, per-night drift trendline, patchy-sky noise variance & twilight sky-glow handling, optional satellite trail rejection, continuous 0–100 `quality_score`, graph-to-carousel auto-reveal & centering, clean tabular CSV + companion `*_summary.csv`, native Windows Explorer multi-folder picker, and full multi-source session save/reload |
+| `v1.2.1` | Previous | 2026-12-27 | [`SkyCull-v1.2.1-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.1/SkyCull-v1.2.1-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.1) — Guided 4-step workflow (`Load Frames → Auto-Filter → Review → Export`), unified drag-and-drop multi-source staging queue, plain-English carousel rejection banners, top-bar Rig/Sessions/Target Progress tools, privacy-safe GitHub update checker, right-pane auto-wrap, and zero-flash in-place Auto-Filter updates |
 | `v1.2.0` | Previous | 2026-12-27 | [`SkyCull-v1.2.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.0) — Multi-core CPU parallel FITS/XISF scanning, unified Auto-match Calibration Frames (Flats, Darks & Bias), thread-safe SEP & export counter fixes |
 | `v1.1.0` | Previous | 2026-12-25 | [`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.1.0) — Smart Flat Matcher, per-(Filter, Exposure) Auto grouping, reference-frame cutoffs, Sigma slider, Elongated badges, rolling-median drift compensation, multi-sensor arcsec FWHM, adaptive layout |
 | `v1.0.0` | Previous | 2026-12-25 | [`SkyCull-v1.0.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.0.0/SkyCull-v1.0.0-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.0.0) — Initial portable Windows release |
@@ -73,21 +74,22 @@ The newest recommended version is always listed first. Older versions remain ava
 - **Guided 4-Step Workflow & Clean Top Utility Bar**
   - Streamlined sequential layout (**`1. Load Frames → 2. Auto-Filter → 3. Review → 4. Export`**) so first-time users can follow the pipeline straight from the headers.
   - Secondary tools (**Active Rig** dropdown defaulting to `Default Rig`, **Sessions** history browser, **Target Progress** bar chart, and **⚙ Settings / Check for Updates**) live in a compact top navigation bar—with the Rig selector also mirrored right inside **`4. Export`** for one-click summary copy.
-- **Unified Multi-Source Staging Queue & Calibration Auto-Matching (`1. Load Frames`)**
-  - Drag-and-drop folders and/or individual `.fit`/`.fits`/`.fts`/`.xisf` files—or use **`+ Add ▾`** (`Add Folder...` / `Add Files...`)—to **append** multiple nights/folders into one pre-scan queue with automatic path deduplication, expandable folder file previews, and per-file or per-folder removal before clicking **`Scan Frames`**.
+- **Unified Multi-Source Staging Queue, Native Multi-Folder Picker & Calibration Auto-Matching (`1. Load Frames`)**
+  - Drag-and-drop multiple folders and/or individual `.fit`/`.fits`/`.fts`/`.xisf` files—or use **`+ Add ▾`** (`Add Folder(s)...` via the native Windows Explorer multi-folder dialog, or `Add Files...`)—to **append** multiple nights/folders into one pre-scan queue with automatic path deduplication, expandable folder file previews, and per-file or per-folder removal before clicking **`Scan Frames`**.
   - Collapsible **Calibration Frames (Optional — Flats / Darks / Bias)** drawer keeps the main flow uncluttered while offering **Auto-match Calibration Frames**: matches Flats, Darks, and Bias from shared archives (such as ASIAIR or N.I.N.A. libraries) using embedded FITS/XISF headers—unaffected by Windows Explorer copy dates.
-  - **Append to current session** mode with automatic deduplication, **Saved Sessions** reloader (with date + time timestamps), and a collapsible **Target Progress** summary card & full horizontal bar chart per filter.
-- **Automated Multi-Core FITS & XISF Quality Triage (`2. Auto-Filter` · `astropy` + `sep`)**
+  - **Append to current session** mode with automatic deduplication, full multi-source **Saved Sessions** persistence & reloader (restores every attached Light and Calibration folder/file across multi-night sessions with date + time timestamps), and a collapsible **Target Progress** summary card & full horizontal bar chart per filter.
+- **Automated Multi-Core FITS & XISF Quality Triage + Multi-Panel Mosaic Support (`2. Auto-Filter` · `astropy` + `sep`)**
   - Parallel multi-core CPU scanning (automatically scales up to 8 CPU threads while keeping a core free for the UI and releasing pixel buffers immediately after thumbnailing) for fast 200+ frame and high-megapixel batches with zero GPU driver requirements.
-  - Clean beginner-friendly controls upfront (Presets, **Auto-Filter**, **Sensitivity** `Strict 1.5σ` / `Balanced 2.5σ` / `Lenient 3.5σ`, **Sky Brightness Drift** compensation, Star Count & Faint-Cloud sliders) with technical details (`bg_peak_sigma`, custom Sigma, Median ADU, FWHM, Eccentricity) neatly tucked into `?` tooltips and a collapsible **Advanced** drawer.
-  - Detects star count, background median & RMS, FWHM/HFR (in pixels and arcseconds), eccentricity, adaptive per-target faint-cloud score, and outer-border obstruction/gradient anomalies across mono, OSC/Bayer, bright nebulae, and full-frame sensors, with **Use Selected Frame as Cutoff** reference buttons and discreet inline recalculation progress.
-- **Interactive Dark-Mode Inspector & Plain-English Rejection Carousel (`3. Review` · `PySide6` + `pyqtgraph`)**
+  - **FOV-Aware Multi-Panel Mosaic Clustering:** Reads RA/DEC and FOV directly from FITS/XISF headers (with folder/filename fallback only when coordinates are absent) to cluster multi-panel mosaics across nights and compute independent per-panel baselines—keeping single-panel targets cleanly unlabeled.
+  - Clean beginner-friendly controls upfront (Presets, **Auto-Filter**, **Sensitivity** `Strict 1.5σ` / `Balanced 2.5σ` / `Lenient 3.5σ`, **Per-Night Sky Brightness Drift** trendline compensation, optional unchecked-by-default **Satellite / Airplane Trail Rejection**, Star Count & Faint-Cloud sliders) with technical details (`bg_peak_sigma`, custom Sigma, Median ADU, FWHM, Eccentricity) neatly tucked into `?` tooltips and a collapsible **Advanced** drawer.
+  - Computes star count, background median & RMS, FWHM/HFR (in pixels and arcseconds), eccentricity, continuous **0–100 `quality_score`**, adaptive per-target faint-cloud score with softened twilight/clearing sky-glow handling, localized **Patchy Sky** background noise-variance checks, and outer-border obstruction/gradient anomalies across mono, OSC/Bayer, bright nebulae, and full-frame sensors, with **Use Selected Frame as Cutoff** reference buttons and discreet inline recalculation progress.
+- **Interactive Dark-Mode Inspector & Synced Rejection Carousel (`3. Review` · `PySide6` + `pyqtgraph`)**
   - Screen-resolution-adaptive initial window and pane layout (freely resizable) with pan/zoom preview canvas and tri-state stretching: **Auto-Stretch (STF)** on, **Raw Linear (unstretched)** off, and live **Manual `Shadows / Midtones / Highlights`** sliders.
-  - Clickable **Median vs. Star Count** scatter plot and mouse-wheel-scrollable bottom filmstrip carousel with **plain-English yellow rejection-reason banners** right next to `REJECT` (`Obstruction`, `Light Clouds`, `Elongated Stars`, `Bloated Stars`, `Extreme Gradient`, or `Obstruction +1` with full triggered-rule tooltips) and smooth in-place status updates.
-- **Non-Destructive Export, `{telescope}` Renaming & XISF 1.0 Conversion (`4. Export`)**
+  - Clickable **Median vs. Star Count** scatter plot with **graph-to-carousel sync** (clicking any dot highlights, auto-reveals if filtered, and smoothly centers the matching card in the carousel) and plain-English yellow rejection-reason banners rendered strictly on **REJECTED** cards (`Obstruction`, `Patchy Sky`, `Light Clouds`, `Satellite Trail`, `Elongated Stars`, `Bloated Stars`, `Extreme Gradient`, or `Obstruction +1` with full triggered-rule tooltips).
+- **Non-Destructive Export, Clean Machine-Readable CSV & XISF 1.0 Conversion (`4. Export`)**
   - Defaults to **Copy** mode with live `Source → Destination` dry-run previews, auto-wrapping filename previews, and collision safety (never deletes or overwrites raw originals; **Move** requires explicit confirmation).
   - Automatically organizes exports inside **`Destination/SkyCull/{Lights,Flats,Darks,Bias}/`**, includes a one-click **`Open Destination Folder`** button once export finishes, supports `{telescope}` filename tokens (from the active Equipment Profile or `TELESCOP` header), and includes an optional pure-Python **XISF 1.0** converter for exported calibration frames.
-  - One-click **Export CSV** and unified **Copy Summary** for AstroBin or social media posts with inline Rig switching.
+  - One-click **Export CSV** (strictly tabular machine-readable metrics CSV including `quality_score`, plus optional companion `*_summary.csv` for session night totals) and unified **Copy Summary** for AstroBin or social media posts with inline Rig switching.
 
 ---
 
@@ -123,4 +125,5 @@ Build the standalone portable Windows executable (`dist/SkyCull/SkyCull.exe`, au
 ## License
 
 Copyright (c) 2026 Jose Urias — **All Rights Reserved (Free for Personal, Non-Commercial Use)**.  
-See [LICENSE](LICENSE) for full terms, restrictions, and collaboration/integration permission inquiries.
+See [LICENSE](LICENSE) for full terms, restrictions, and collaboration/integration permission inquiries.  
+Open-source library attributions for bundled third-party packages are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
