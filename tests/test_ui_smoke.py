@@ -46,27 +46,31 @@ def test_main_window_boots_and_syncs_frame_selection(qapp: QApplication, tmp_pat
     window = MainWindow(paths=paths, db=db, profile_store=store)
 
     assert window.windowTitle() == "SkyCull"
-    assert APP_VERSION == "1.2.0"
+    assert APP_VERSION == "1.2.1"
     assert window.right_panel.current_operation_mode() == "COPY"
     assert window.right_panel.open_dest_btn.isEnabled() is False
     assert get_asset_path("skycull_icon.ico").is_file()
     assert not load_app_icon().isNull()
     assert not window.windowIcon().isNull()
 
-    # Verify UI layout updates: 4-row Origin intake (no drag-and-drop), Reset, red Cancel, golden progress bar
+    # Verify 4-step workflow layout, top utility bar, unified staging queues, and collapsible drawers
     menu_titles = [act.text().replace("&", "") for act in window.menuBar().actions()]
     assert menu_titles[:2] == ["File", "Equipment Profiles"]
-    assert not hasattr(window.left_panel, "drop_zone")
-    assert hasattr(window.left_panel, "lights_edit")
-    assert hasattr(window.left_panel, "flats_edit")
-    assert hasattr(window.left_panel, "darks_edit")
-    assert hasattr(window.left_panel, "bias_edit")
+    assert hasattr(window, "top_bar")
+    assert hasattr(window, "profile_combo")
+    assert hasattr(window, "sessions_nav_btn")
+    assert hasattr(window, "target_progress_nav_btn")
+    assert hasattr(window, "settings_btn")
+    assert hasattr(window.left_panel, "lights_queue")
+    assert hasattr(window.left_panel, "flats_queue")
+    assert hasattr(window.left_panel, "darks_queue")
+    assert hasattr(window.left_panel, "bias_queue")
+    assert window.left_panel.calibration_drawer_btn.isChecked() is False
+    assert window.left_panel.advanced_toggle_btn.isChecked() is False
+    assert window.left_panel.scan_btn.text() == "Scan Frames"
     assert hasattr(window.left_panel, "reset_btn")
     assert window.left_panel.cancel_btn.property("variant") == "reject"
     assert window.right_panel.export_cancel_btn.property("variant") == "reject"
-    assert hasattr(window.left_panel, "browse_flats_files_btn")
-    assert hasattr(window.left_panel, "browse_darks_files_btn")
-    assert hasattr(window.left_panel, "browse_bias_files_btn")
     assert hasattr(window.right_panel, "convert_cal_xisf_chk")
     assert window.right_panel.convert_cal_xisf_chk.isChecked() is False
     qss = get_stylesheet()
@@ -74,6 +78,7 @@ def test_main_window_boots_and_syncs_frame_selection(qapp: QApplication, tmp_pat
     assert hasattr(window.right_panel, "dest_edit")
     assert hasattr(window.right_panel, "start_btn")
     assert hasattr(window.right_panel, "copy_summary_btn")
+    assert hasattr(window.right_panel, "profile_combo")
     assert window.right_panel.keep_original_names_chk.isChecked() is True
     assert window.right_panel.rename_dry_run_btn.text() == "Preview File Mapping"
     assert "dry-run" in window.right_panel.rename_dry_run_btn.toolTip().lower()
@@ -97,24 +102,24 @@ def test_main_window_boots_and_syncs_frame_selection(qapp: QApplication, tmp_pat
     }
     assert all(btn.toolTip() for btn in window.left_panel._help_buttons.values())
 
-    # EquipmentProfileDialog creates and persists a new profile and refreshes the compact dropdown
+    # EquipmentProfileDialog creates and persists a new profile and syncs top-bar + Export rig selectors
     prof_dialog = EquipmentProfileDialog(store, add_new=True, parent=window)
     prof_dialog.name_edit.setText("Seestar S30 Pro")
     prof_dialog.telescope_edit.setText("ZWO Seestar S30 Pro")
     prof_dialog.filters_edit.setText("LP Dual-Band")
     prof_dialog.save_and_accept()
-    window.left_panel.refresh_profiles(select_name=prof_dialog.selected_profile_name)
-    assert window.left_panel.current_profile().name == "Seestar S30 Pro"
-    assert "ZWO Seestar S30 Pro" in window.left_panel.profile_summary_lbl.text()
+    window.refresh_profiles(select_name=prof_dialog.selected_profile_name)
+    assert window.current_profile().name == "Seestar S30 Pro"
+    assert window.right_panel.profile_combo.currentText() == "Seestar S30 Pro"
 
-    # Origin multi-file selection check
+    # Multi-file staging queue check
     f_a = tmp_path / "a.fit"
     f_b = tmp_path / "b.fit"
     f_a.write_bytes(b"")
     f_b.write_bytes(b"")
     window.left_panel.set_selected_files([str(f_a), str(f_b)])
-    assert window.left_panel.selected_intake_paths() == [str(f_a), str(f_b)]
-    assert "2 selected files" in window.left_panel.origin_edit.text()
+    assert window.left_panel.selected_intake_paths() == [str(f_a.resolve()), str(f_b.resolve())]
+    assert "2 files queued" in window.left_panel.lights_queue.summary_lbl.text()
 
     frames = [
         FrameRecord(
@@ -349,13 +354,13 @@ def test_separate_calibration_origins_and_reset_session(
         hdu.header["DATE-OBS"] = "2026-12-22T23:00:00"
         hdu.writeto(folder / name, overwrite=True)
 
-    picked_flats = [str(flats_dir / "flat_pick_1.fits"), str(flats_dir / "flat_pick_2.fits")]
+    picked_flats = [str((flats_dir / "flat_pick_1.fits").resolve()), str((flats_dir / "flat_pick_2.fits").resolve())]
     window.left_panel.set_selected_files([str(p) for p in sh2_files])
     window.left_panel.set_calibration_files("FLAT", picked_flats)
     window.left_panel.set_calibration_folder("DARK", str(darks_dir))
     window.left_panel.set_calibration_files("BIAS", [str(bias_dir / "cal_bias_1.fits")])
 
-    assert "2 file(s) selected" in window.left_panel.flats_edit.text()
+    assert "2 files queued" in window.left_panel.flats_queue.summary_lbl.text()
     assert window.left_panel.calibration_intake_paths()["FLAT"] == picked_flats
 
     loop = QEventLoop()
@@ -423,12 +428,12 @@ def test_separate_calibration_origins_and_reset_session(
     saved_profiles_before = len(store.list_profiles())
     saved_presets_before = len(window.preset_store.list_presets())
 
-    # Reset clears all 4 origin rows (both folders & selected file lists) + loaded views without deleting DB
+    # Reset clears all staging queues + loaded views without deleting DB
     window.reset_session()
-    assert window.left_panel.lights_edit.text() == ""
-    assert window.left_panel.flats_edit.text() == ""
-    assert window.left_panel.darks_edit.text() == ""
-    assert window.left_panel.bias_edit.text() == ""
+    assert window.left_panel.lights_queue.file_count() == 0
+    assert window.left_panel.flats_queue.file_count() == 0
+    assert window.left_panel.darks_queue.file_count() == 0
+    assert window.left_panel.bias_queue.file_count() == 0
     assert window.right_panel.open_dest_btn.isEnabled() is False
     assert window.left_panel.calibration_intake_paths() == {}
     assert window.left_panel.session_name_edit.text() == "New Session"
@@ -459,7 +464,7 @@ def test_append_to_session_xisf_export_and_telescope_renaming(
     prof_dialog.name_edit.setText("Seestar Rig")
     prof_dialog.telescope_edit.setText("ZWO Seestar S30 Pro")
     prof_dialog.save_and_accept()
-    window.left_panel.refresh_profiles(select_name="Seestar Rig")
+    window.refresh_profiles(select_name="Seestar Rig")
 
     sh2_files = sorted(TEST_SAMPLES_DIR.glob("*SH2-273*.fit*"))[:3]
     assert len(sh2_files) == 3
@@ -671,13 +676,19 @@ def test_advanced_culling_ui_controls_reference_cutoff_and_elongated_badges(
     assert "2 groups: L 30s, Ha 180s" in window.left_panel.group_summary_lbl.text()
     assert "2 groups: L 30s, Ha 180s" in window.center_panel.group_badge.text()
 
-    # Trigger Auto evaluation via Sigma preset change (Strict 1.5σ) and check Elongated badges
+    # Trigger Auto evaluation via Sigma preset change (Strict 1.5σ) and check Elongated / Reason badges
     window.left_panel.sigma_combo.setCurrentIndex(0)  # Strict (1.5σ)
     assert window.left_panel.sigma_spin.value() == pytest.approx(1.5)
     assert window._frames_by_id[3].is_elongated is True
     assert window._frames_by_id[1].is_elongated is False
-    assert window.filmstrip_panel._cards[3].elongated_badge.isHidden() is False
+    card3 = window.filmstrip_panel._cards[3]
+    if window._frames_by_id[3].status == "REJECTED":
+        assert card3.reason_badge.isHidden() is False
+        assert card3.reason_badge.text() != ""
+    else:
+        assert card3.elongated_badge.isHidden() is False
     assert window.filmstrip_panel._cards[1].elongated_badge.isHidden() is True
+    assert window.filmstrip_panel._cards[1].reason_badge.isHidden() is True
 
     window.select_frame(3)
     assert window.center_panel.elongated_badge.isHidden() is False

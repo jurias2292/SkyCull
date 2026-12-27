@@ -5,6 +5,27 @@ Download portable Windows builds from the [GitHub Releases](https://github.com/j
 
 ---
 
+## [1.2.1] — 2026-12-27
+
+**Download:** [`SkyCull-v1.2.1-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.1/SkyCull-v1.2.1-Windows.zip) · [GitHub Release](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.1)
+
+### Added
+- **Guided 4-Step Workflow & Top Utility Bar:** Reorganized the interface into four sequential steps (**`1. Load Frames → 2. Auto-Filter → 3. Review → 4. Export`**) with a compact top navigation bar housing **Rig** selection (defaulting to `Default Rig`), **Sessions** history, **Target Progress** (renamed from *Session Goals*), and **⚙ Settings / Updates**, plus an inline **Active Rig** selector directly inside **`4. Export`** for summary copy.
+- **Unified Multi-Source Drag-and-Drop Staging Queue:** Replaced overwrite-on-select pickers in **`1. Load Frames`** with a unified **`+ Add ▾`** (`Add Folder...` / `Add Files...`) and drag-and-drop staging queue that **appends** multiple nights/folders before scanning, automatically deduplicates by full path, expands folders to inspect individual files, and allows removing single files or whole folders (with optional calibration frames tucked into a collapsible **Calibration Frames** drawer).
+- **Plain-English Carousel Rejection-Reason Banners:** Every auto-rejected filmstrip card now shows a yellow badge right next to `REJECT` mapped from its triggered metric (`Obstruction`, `Light Clouds`, `Extreme Gradient`, `Bright Sky`, `Low Stars`, `Elongated Stars`, `Bloated Stars`, `Flat/Dark/Bias Mismatch`), displaying a compact `+N` count when multiple rules fire (e.g. `Obstruction +1`) and the full triggered-rule list on hover.
+- **Privacy-Safe One-Way GitHub Update Checker:** Added repository root `version.json`, a **Check for Updates** button in **Settings / About**, and an optional unchecked-by-default startup toggle that fetches only `version.json` with a cache-busting query string, compares versions locally, sends zero user/system data, gives explicit feedback on manual checks (*update available*, *up to date*, or *unable to reach GitHub*), and fails silently when offline on startup.
+
+### Changed
+- **Cleaner `2. Auto-Filter` & Collapsible Technical Controls:** Kept Presets, Auto-Filter, Sensitivity, Sky Brightness Drift, Star Count, and Faint-Cloud sliders front and center while moving technical parameters (`bg_peak_sigma`, custom Sigma, Median ADU, FWHM, Eccentricity) into `?` tooltips and a collapsible **Advanced Thresholds & Obstruction Details** drawer.
+- **Discreet Inline Auto-Filter Progress:** Added a subtle inline indeterminate progress bar inside **`2. Auto-Filter`** during recalculation instead of intrusive modal pop-ups (while preserving confirmation and completion alerts for Copy/Move operations).
+
+### Fixed
+- **Right Pane Auto-Fit When Toggling Telescope Name:** Replaced the right-pane filename preview label with an auto-wrapping, zero-minimum-width preview widget (`_WrappingPreviewLabel`) and middle-elided dry-run table so enabling **Include telescope name in Light filename** never expands or clips the right column.
+- **Eliminated Flickering Mini Pop-Ups During Auto-Filter & Preset Switching:** Fixed unparented `FilmstripCard` widget churn by updating existing filmstrip cards **in-place** during threshold/preset changes and explicitly parenting newly constructed cards with paint-freeze guards.
+- **Explicit Manual Update Check Feedback:** Added clear non-alarming dialogs when manually clicking **Check for Updates** and the app is already up to date or GitHub cannot be reached.
+
+---
+
 ## [1.2.0] — 2026-12-27
 
 **Download:** [`SkyCull-v1.2.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip) · [GitHub Release](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.0)

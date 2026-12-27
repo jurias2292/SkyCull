@@ -1,4 +1,4 @@
-"""Bottom strip panel: horizontal scrollable FITS filmstrip with stretched thumbnails & badges."""
+"""Bottom strip panel: Step 3 Review filmstrip carousel with stretched thumbnails & rejection banners."""
 
 from __future__ import annotations
 
@@ -24,10 +24,79 @@ from skycull.ui.theme import PALETTE
 ThumbSource = np.ndarray | Path | QPixmap
 
 
+def _classify_reject_reason(reason: str, frame: FrameRecord) -> tuple[int, str]:
+    """Map a raw metric rejection string to ``(priority, plain_english_label)``."""
+    low = (reason or "").strip().lower()
+    if "extreme gradient" in low:
+        return (1, "Extreme Gradient")
+    if "obstruction" in low:
+        return (1, "Obstruction")
+    if "faint cloud" in low or "cloud" in low:
+        return (2, "Light Clouds")
+    if "high median" in low or "drift baseline" in low:
+        if (frame.bg_peak_sigma or 0.0) >= 2.0:
+            return (3, "Extreme Gradient")
+        return (3, "Bright Sky")
+    if "low stars" in low:
+        return (4, "Low Stars")
+    if "eccentricity" in low or "elongat" in low or "trail" in low:
+        return (5, "Elongated Stars")
+    if "fwhm" in low or "hfr" in low or "bloat" in low:
+        return (6, "Bloated Stars")
+    if "flat mismatch" in low:
+        return (7, "Flat Mismatch")
+    if "dark mismatch" in low:
+        return (7, "Dark Mismatch")
+    if "bias mismatch" in low:
+        return (7, "Bias Mismatch")
+    short = (reason or "Rejected").split("(")[0].strip()
+    return (8, short[:18] if short else "Rejected")
+
+
+def summarize_rejection_reasons(frame: FrameRecord) -> tuple[str, str]:
+    """Return ``(banner_label, hover_tooltip)`` for an auto-rejected frame, or ``('', '')``.
+
+    When multiple rules fire, the banner displays the highest-priority plain-English
+    label plus a compact count (e.g. ``'Obstruction +1'``), while the hover tooltip lists
+    every triggered rule and its exact metric detail.
+    """
+    if (frame.status or "").upper() != "REJECTED" or not frame.reject_reasons:
+        return "", ""
+
+    ranked: list[tuple[int, str, str]] = []
+    for raw in frame.reject_reasons:
+        cleaned = (raw or "").strip()
+        if not cleaned:
+            continue
+        prio, label = _classify_reject_reason(cleaned, frame)
+        ranked.append((prio, label, cleaned))
+
+    if not ranked:
+        return "", ""
+
+    ranked.sort(key=lambda item: item[0])
+    unique_labels: list[str] = []
+    for _prio, label, _raw in ranked:
+        if label not in unique_labels:
+            unique_labels.append(label)
+
+    primary = unique_labels[0]
+    extra = len(unique_labels) - 1
+    banner_text = f"{primary} +{extra}" if extra > 0 else primary
+
+    header = (
+        f"Auto-Rejection Reasons ({len(ranked)}):"
+        if len(ranked) > 1
+        else "Auto-Rejection Reason:"
+    )
+    lines = [header] + [f"• {label} — {raw}" for _prio, label, raw in ranked]
+    return banner_text, "\n".join(lines)
+
+
 def _thumb_to_pixmap(
     source: ThumbSource,
-    target_w: int = 142,
-    target_h: int = 70,
+    target_w: int = 178,
+    target_h: int = 72,
 ) -> QPixmap:
     """Convert a uint8 ndarray, cached PNG path, or QPixmap into a smoothly scaled filmstrip pixmap."""
     if isinstance(source, QPixmap):
@@ -83,7 +152,7 @@ class FilmstripCard(QFrame):
         self._frame = frame
         self.setProperty("role", "filmstripCard")
         self.setProperty("selected", False)
-        self.setFixedSize(158, 128)
+        self.setFixedSize(196, 134)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         layout = QVBoxLayout(self)
@@ -92,7 +161,7 @@ class FilmstripCard(QFrame):
 
         self.thumb_lbl = QLabel()
         self.thumb_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.thumb_lbl.setFixedSize(144, 72)
+        self.thumb_lbl.setFixedSize(182, 74)
         self.thumb_lbl.setWordWrap(True)
         self.thumb_lbl.setStyleSheet(
             "background-color: #0b0e13; border: 1px solid #263040; "
@@ -100,7 +169,7 @@ class FilmstripCard(QFrame):
         )
         self.set_thumbnail(thumbnail)
 
-        # Subtle top-right overlay badge for elongated / trailed star frames
+        # Top-right overlay badge for elongated accepted frames (rejected frames use reason_badge below)
         self.elongated_badge = QLabel("Elongated", self.thumb_lbl)
         self.elongated_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.elongated_badge.setStyleSheet(
@@ -110,33 +179,57 @@ class FilmstripCard(QFrame):
         )
         self.elongated_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.elongated_badge.setFixedSize(62, 16)
-        self.elongated_badge.move(79, 3)
-        self.elongated_badge.setVisible(bool(frame.is_elongated))
+        self.elongated_badge.move(117, 3)
+        self.elongated_badge.setVisible(
+            bool(frame.is_elongated) and (frame.status or "").upper() != "REJECTED"
+        )
         self.elongated_badge.raise_()
 
         short_name = frame.file_name or f"Frame #{frame_id}"
-        if len(short_name) > 20:
-            short_name = f"…{short_name[-19:]}"
+        if len(short_name) > 25:
+            short_name = f"…{short_name[-24:]}"
         name_lbl = QLabel(short_name)
         name_lbl.setProperty("role", "mono")
         name_lbl.setToolTip(frame.file_path or frame.file_name)
 
         bottom_row = QHBoxLayout()
+        bottom_row.setContentsMargins(0, 0, 0, 0)
+        bottom_row.setSpacing(4)
+
         stars_txt = f"★{frame.star_count}" if frame.star_count is not None else "—"
-        meta_lbl = QLabel(stars_txt)
-        meta_lbl.setProperty("role", "muted")
+        self.meta_lbl = QLabel(stars_txt)
+        self.meta_lbl.setProperty("role", "muted")
+
+        # Yellow plain-English rejection-reason banner right next to the red REJECT badge
+        self.reason_badge = QLabel()
+        self.reason_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.reason_badge.setStyleSheet(
+            "background-color: #2e2212; color: #fde68a; "
+            f"border: 1px solid {PALETTE['warn']}; border-radius: 8px; "
+            "padding: 1px 5px; font-size: 7pt; font-weight: 700;"
+        )
+        self.reason_badge.setVisible(False)
 
         self.badge = QLabel()
         self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.set_status(frame.status)
 
-        bottom_row.addWidget(meta_lbl)
+        bottom_row.addWidget(self.meta_lbl)
         bottom_row.addStretch(1)
+        bottom_row.addWidget(self.reason_badge)
         bottom_row.addWidget(self.badge)
 
         layout.addWidget(self.thumb_lbl)
         layout.addWidget(name_lbl)
         layout.addLayout(bottom_row)
+
+    def update_frame(self, frame: FrameRecord, thumbnail: ThumbSource | None = None) -> None:
+        """Refresh status, rejection reason banner, star count, and optional thumbnail in-place."""
+        self._frame = frame
+        self.meta_lbl.setText(f"★{frame.star_count}" if frame.star_count is not None else "—")
+        if thumbnail is not None and not self.has_pixmap():
+            self.set_thumbnail(thumbnail)
+        self.set_status(frame.status)
 
     def set_thumbnail(self, thumbnail: ThumbSource | None) -> None:
         if thumbnail is not None:
@@ -166,8 +259,21 @@ class FilmstripCard(QFrame):
         self.badge.setText(text)
         self.badge.setStyleSheet(
             f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
-            "border-radius: 8px; padding: 1px 6px; font-size: 7.5pt; font-weight: 700;"
+            "border-radius: 8px; padding: 1px 6px; font-size: 7.2pt; font-weight: 700;"
         )
+
+        # Sync the yellow rejection-reason banner for all auto-rejected frames
+        banner_text, tooltip_text = summarize_rejection_reasons(self._frame)
+        if norm == "REJECTED" and banner_text:
+            self.reason_badge.setText(banner_text)
+            self.reason_badge.setToolTip(tooltip_text)
+            self.reason_badge.setVisible(True)
+            self.elongated_badge.setVisible(False)
+        else:
+            self.reason_badge.setText("")
+            self.reason_badge.setToolTip("")
+            self.reason_badge.setVisible(False)
+            self.elongated_badge.setVisible(bool(self._frame.is_elongated) and norm != "REJECTED")
 
     def set_selected(self, selected: bool) -> None:
         self.setProperty("selected", selected)
@@ -218,7 +324,7 @@ class BottomFilmstripPanel(QWidget):
         layout.setSpacing(6)
 
         header = QHBoxLayout()
-        title = QLabel("FITS Filmstrip")
+        title = QLabel("3. Review — Filmstrip Carousel")
         title.setProperty("role", "sectionHeader")
         self.counts_lbl = QLabel("Total: 0  |  Accepted: 0  |  Rejected: 0")
         self.counts_lbl.setProperty("role", "muted")
@@ -246,7 +352,7 @@ class BottomFilmstripPanel(QWidget):
         self.scroll_area = _HorizontalWheelScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll_area.setMinimumHeight(144)
+        self.scroll_area.setMinimumHeight(150)
         self.scroll_area.viewport().installEventFilter(self)
 
         self._strip_container = QWidget()
@@ -255,7 +361,7 @@ class BottomFilmstripPanel(QWidget):
         self._strip_layout.setSpacing(8)
 
         self._empty_lbl = QLabel(
-            "No FITS/XISF frames loaded yet — select Origin folders or files in the left panel."
+            "No FITS/XISF frames loaded yet — drag folders/files into '1. Load Frames' and click 'Scan Frames'."
         )
         self._empty_lbl.setProperty("role", "muted")
         self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -311,29 +417,52 @@ class BottomFilmstripPanel(QWidget):
             item = self._strip_layout.takeAt(0)
             widget = item.widget()
             if widget is not None and widget is not self._empty_lbl:
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
 
     def _rebuild_cards(self) -> None:
-        self._clear_strip()
         visible = [
             (idx, frame)
             for idx, frame in enumerate(self._frames)
             if self._active_filter == "ALL" or frame.status == self._active_filter
         ]
-        if not visible:
-            self._empty_lbl.setVisible(True)
-            self._strip_layout.addWidget(self._empty_lbl, 1)
+        visible_ids = [(frame.id if frame.id is not None else idx) for idx, frame in visible]
+
+        # Fast path: update existing cards in-place when the visible frame list hasn't changed
+        # (eliminates widget churn & top-level flashing on Windows during Auto-Filter/preset changes).
+        if visible and visible_ids == list(self._cards.keys()):
+            for (idx, frame), fid in zip(visible, visible_ids):
+                card = self._cards[fid]
+                card.update_frame(frame, thumbnail=self._thumbnails.get(fid))
+                card.set_selected(fid == self._selected_id)
             return
 
-        self._empty_lbl.setVisible(False)
-        for idx, frame in visible:
-            fid = frame.id if frame.id is not None else idx
-            card = FilmstripCard(frame, fid, thumbnail=self._thumbnails.get(fid))
-            card.set_selected(fid == self._selected_id)
-            card.clicked.connect(self._on_card_clicked)
-            self._cards[fid] = card
-            self._strip_layout.addWidget(card)
-        self._strip_layout.addStretch(1)
+        self._strip_container.setUpdatesEnabled(False)
+        try:
+            self._clear_strip()
+            if not visible:
+                self._empty_lbl.setVisible(True)
+                self._strip_layout.addWidget(self._empty_lbl, 1)
+                return
+
+            self._empty_lbl.setVisible(False)
+            for idx, frame in visible:
+                fid = frame.id if frame.id is not None else idx
+                # Pass parent explicitly so child setVisible() calls never flash an unparented top-level window
+                card = FilmstripCard(
+                    frame,
+                    fid,
+                    thumbnail=self._thumbnails.get(fid),
+                    parent=self._strip_container,
+                )
+                card.set_selected(fid == self._selected_id)
+                card.clicked.connect(self._on_card_clicked)
+                self._cards[fid] = card
+                self._strip_layout.addWidget(card)
+            self._strip_layout.addStretch(1)
+        finally:
+            self._strip_container.setUpdatesEnabled(True)
 
     def _on_card_clicked(self, frame_id: int) -> None:
         self.select_frame(frame_id)

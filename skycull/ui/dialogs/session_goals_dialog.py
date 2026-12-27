@@ -212,7 +212,7 @@ class SessionGoalsDialog(QDialog):
         self._goal_widgets: dict[str, QSpinBox | QDoubleSpinBox] = {}
 
         session_title = session.name if session is not None else "Current Session"
-        self.setWindowTitle(f"Session Goals & Progress — {session_title}")
+        self.setWindowTitle(f"Target Progress — {session_title}")
         self.resize(780, 520)
         self._build_items()
         self._build_ui(session_title)

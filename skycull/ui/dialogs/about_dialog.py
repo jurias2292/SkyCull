@@ -1,15 +1,18 @@
-"""Lightweight offline About & Terms/Backup Disclaimer dialog."""
+"""Lightweight offline About, Disclaimer, and privacy-safe one-way Update Checker dialog."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -18,6 +21,11 @@ from PySide6.QtWidgets import (
 from skycull import APP_NAME, APP_TAGLINE, APP_VERSION
 from skycull.db.database import Database
 from skycull.utils.paths import AppPaths
+from skycull.utils.updater import (
+    AUTO_UPDATE_SETTING_KEY,
+    UpdateCheckResult,
+    UpdateCheckWorker,
+)
 
 TERMS_ACK_SETTING_KEY = "terms_acknowledged_at"
 
@@ -27,8 +35,35 @@ def is_terms_acknowledged(db: Database) -> bool:
     return bool((db.get_setting(TERMS_ACK_SETTING_KEY) or "").strip())
 
 
+def is_startup_update_check_enabled(db: Database) -> bool:
+    """Return True only if the user explicitly enabled optional startup update checks."""
+    return (db.get_setting(AUTO_UPDATE_SETTING_KEY) or "").strip() == "1"
+
+
+def show_update_available_dialog(
+    result: UpdateCheckResult,
+    parent: QWidget | None = None,
+) -> bool:
+    """Show a simple dialog offering to open ``result.download_url`` in the default browser."""
+    box = QMessageBox(parent)
+    box.setWindowTitle(f"{APP_NAME} Update Available")
+    box.setIcon(QMessageBox.Icon.Information)
+    date_part = f" ({result.release_date})" if result.release_date else ""
+    notes_part = f"\n\nWhat's new:\n{result.notes}" if result.notes else ""
+    box.setText(
+        f"A newer version of {APP_NAME} is available: v{result.latest_version}{date_part}\n"
+        f"You are currently running v{result.current_version}.{notes_part}"
+    )
+    open_btn = box.addButton("Open Download Page", QMessageBox.ButtonRole.AcceptRole)
+    box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+    box.exec()
+    if box.clickedButton() is open_btn and result.download_url:
+        return QDesktopServices.openUrl(QUrl(result.download_url))
+    return False
+
+
 class AboutDialog(QDialog):
-    """Offline About dialog with data-safety & backup responsibility disclaimer.
+    """Offline About dialog with backup disclaimer and optional one-way GitHub update check.
 
     When ``require_acceptance=True`` (used automatically on first launch before the
     disclaimer has been accepted), the user must check the acknowledgment box and
@@ -46,12 +81,15 @@ class AboutDialog(QDialog):
         self._paths = paths
         self._db = db
         self._require_acceptance = require_acceptance
+        self._update_worker: UpdateCheckWorker | None = None
+        self.suppress_update_dialogs: bool = False
+        self.last_update_feedback: str = ""
         self.setWindowTitle(
             f"Welcome to {APP_NAME} — Disclaimer & Terms"
             if require_acceptance
-            else f"About {APP_NAME}"
+            else f"About {APP_NAME} & Updates"
         )
-        self.setMinimumWidth(500)
+        self.setMinimumWidth(520)
         self.setModal(True)
         self._build_ui()
 
@@ -69,7 +107,7 @@ class AboutDialog(QDialog):
             f"Portable Data Directory: {self._paths.data_dir}\n"
             f"SQLite Database: {self._paths.db_path.name} "
             f"(Schema v{self._db.get_schema_version()})\n"
-            "Runtime Mode: 100% Offline — no telemetry or network access required."
+            "Runtime Mode: 100% Offline core — zero telemetry or tracking."
         )
         info.setProperty("role", "mono")
         info.setWordWrap(True)
@@ -104,6 +142,42 @@ class AboutDialog(QDialog):
 
         self.ack_status_lbl = QLabel()
 
+        # Privacy-safe one-way GitHub update checker (shown in Settings/About, hidden on first-launch gate)
+        updates_box = QFrame()
+        updates_box.setProperty("role", "metricCard")
+        upd_layout = QVBoxLayout(updates_box)
+        upd_layout.setContentsMargins(12, 10, 12, 10)
+        upd_layout.setSpacing(6)
+
+        upd_row = QHBoxLayout()
+        upd_hdr = QLabel("Updates (One-Way, Privacy-Safe)")
+        upd_hdr.setProperty("role", "sectionHeader")
+        self.check_updates_btn = QPushButton("Check for Updates")
+        self.check_updates_btn.setToolTip(
+            "Fetches version.json from GitHub and compares versions locally. "
+            "Sends zero user/system data and fails silently when offline."
+        )
+        self.check_updates_btn.clicked.connect(self.check_for_updates_now)
+        upd_row.addWidget(upd_hdr, 1)
+        upd_row.addWidget(self.check_updates_btn)
+
+        self.update_status_lbl = QLabel(
+            f"Current version: v{APP_VERSION} · Fetches only GitHub version.json on request."
+        )
+        self.update_status_lbl.setProperty("role", "muted")
+        self.update_status_lbl.setWordWrap(True)
+
+        self.startup_update_chk = QCheckBox(
+            "Check for updates on startup (optional, fails silently offline)"
+        )
+        self.startup_update_chk.setChecked(is_startup_update_check_enabled(self._db))
+        self.startup_update_chk.toggled.connect(self._on_startup_update_toggled)
+
+        upd_layout.addLayout(upd_row)
+        upd_layout.addWidget(self.update_status_lbl)
+        upd_layout.addWidget(self.startup_update_chk)
+        updates_box.setVisible(not self._require_acceptance)
+
         btn_row = QHBoxLayout()
         btn_row.addWidget(self.ack_status_lbl)
         btn_row.addStretch(1)
@@ -131,7 +205,54 @@ class AboutDialog(QDialog):
         layout.addWidget(info)
         layout.addWidget(disclaimer_box)
         layout.addWidget(self.ack_checkbox)
+        layout.addWidget(updates_box)
         layout.addLayout(btn_row)
+
+    def _on_startup_update_toggled(self, checked: bool) -> None:
+        self._db.set_setting(AUTO_UPDATE_SETTING_KEY, "1" if checked else "0")
+
+    def check_for_updates_now(self) -> None:
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self.check_updates_btn.setEnabled(False)
+        self.update_status_lbl.setText("Checking GitHub for the latest SkyCull release...")
+        worker = UpdateCheckWorker(current_version=APP_VERSION, parent=self)
+        worker.check_finished.connect(self._on_update_check_finished)
+        worker.finished.connect(self._on_update_worker_done)
+        self._update_worker = worker
+        worker.start()
+
+    def _on_update_check_finished(self, result: UpdateCheckResult) -> None:
+        self.check_updates_btn.setEnabled(True)
+        if result.status == "update_available":
+            msg = (
+                f"Update available: v{result.latest_version} "
+                f"(released {result.release_date or 'recently'})."
+            )
+            self.last_update_feedback = msg
+            self.update_status_lbl.setText(msg)
+            if not self.suppress_update_dialogs:
+                show_update_available_dialog(result, parent=self)
+        elif result.status == "up_to_date":
+            msg = f"You're up to date (v{result.current_version} is the latest version)."
+            self.last_update_feedback = msg
+            self.update_status_lbl.setText(msg)
+            if not self.suppress_update_dialogs:
+                QMessageBox.information(self, "Up to Date", msg)
+        else:
+            msg = (
+                "Could not reach GitHub right now to check for updates. "
+                "Please check your internet connection and try again later."
+            )
+            self.last_update_feedback = msg
+            self.update_status_lbl.setText(msg)
+            if not self.suppress_update_dialogs:
+                QMessageBox.information(self, "Unable to Check for Updates", msg)
+
+    def _on_update_worker_done(self) -> None:
+        if self._update_worker is not None:
+            self._update_worker.deleteLater()
+            self._update_worker = None
 
     @staticmethod
     def _extract_date_str(raw_stamp: str | None) -> str:
@@ -167,3 +288,8 @@ class AboutDialog(QDialog):
             self._db.set_setting(TERMS_ACK_SETTING_KEY, stamp)
             self._stored_ack_at = stamp
         self.accept()
+
+    def closeEvent(self, event) -> None:
+        if self._update_worker is not None and self._update_worker.isRunning():
+            self._update_worker.wait(1000)
+        super().closeEvent(event)

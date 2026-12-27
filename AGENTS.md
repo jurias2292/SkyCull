@@ -12,7 +12,8 @@
 - **Testing:** `pytest` using local `./test_samples/` fixtures only
 
 ## 3. Portability, Offline & Data Rules
-- **100% Offline:** Never require internet access or external cloud services at runtime.
+- **100% Offline Core Runtime:** All FITS/XISF inspection, analysis, culling, renaming, calibration matching, and SQLite storage work 100% offline. The optional one-way GitHub update checker (`skycull/utils/updater.py`) only runs when explicitly triggered by the user (or via an unchecked-by-default startup toggle), fetches only the public `version.json` manifest with zero telemetry/user data, and fails silently when offline.
+- **Release & Version Sync Rule (Mandatory):** Whenever a release-ready change is completed, ALWAYS bump **both** the internal app version constant (`APP_VERSION` in `skycull/__init__.py` and `version` in `pyproject.toml`) **and** the repository root `version.json` (`version`, `release_date`, and `notes`) so the built app and the update manifest stay in sync.
 - **Portable `./data/` Root:**
   - When frozen via PyInstaller (`sys.frozen == True`), resolve `./data/` relative to `Path(sys.executable).resolve().parent`.
   - When running from source, resolve `./data/` relative to the repository root (`main.py` directory).
@@ -39,6 +40,7 @@
 ```text
 SkyCull/
 ├── AGENTS.md                   # Project specification and engineering conventions
+├── version.json                # Public one-way update manifest (version, release_date, download_url, notes)
 ├── main.py                     # Thin application entry point (PyInstaller target)
 ├── SkyCull.spec                # PyInstaller Windows onedir packaging specification
 ├── build_windows.ps1           # PowerShell build script for dist/SkyCull/SkyCull.exe
@@ -72,21 +74,25 @@ SkyCull/
 │   │       ├── center_inspector.py
 │   │       ├── right_export.py
 │   │       └── bottom_filmstrip.py
-│   └── utils/                  # Portable paths, logging, equipment profiles, threshold presets
+│   └── utils/                  # Portable paths, logging, equipment profiles, threshold presets, update checker
 │       ├── paths.py
 │       ├── logging_setup.py
 │       ├── profiles.py
-│       └── presets.py
+│       ├── presets.py
+│       └── updater.py
 ├── test_samples/               # Local FITS test fixtures (never archival drives)
 └── tests/                      # pytest test suite
 ```
 
-## 6. UI Layout Contract (ImPPG-Style Three-Column Dark Mode)
-1. **Top Menu Bar**: `File` (Origin Folder, Origin Files, Destination Folder, Export CSV, Exit), `Equipment Profiles` (Add, Edit, Manage saved profiles), `Session` (Scan, Browse Saved Sessions), and `Help` (About & Disclaimer).
-2. **Left Column (`LeftIntakePanel`)**: Compact **Equipment Profile** dropdown + Add New/Edit popup (`EquipmentProfileDialog`) at the top (#1), four independent Origin rows (**Lights** + optional **Flats**, **Darks**, and **Bias**, each supporting both `Browse Folder...` and multi-file `Browse Files...` with `Clear` `×` buttons) alongside **Scan & Analyze Session** and **Reset** (#2), multi-night session grouping + Saved Session Browser + Session Goals (#3), and Auto & Manual rejection threshold sliders with named presets (`./data/presets/`) and plain-English `?` help tooltips (#4).
-3. **Center Column (`CenterInspectorPanel`)**: Stretched FITS image preview canvas (pan/zoom, auto-stretch), live frame quality readout (Target, Filter, Exposure, Gain/Offset, Temp, Date/Time, Night, Star Count, Median, RMS/Background, FWHM/HFR, Eccentricity, Faint-Cloud score, `Peak Grad (σ)`, Pass/Reject status & alert banner), and interactive `pyqtgraph` **Median vs. Star Count** scatter plot (click to select frame; color-coded accepted vs. rejected).
-4. **Right Column (`RightExportPanel`)**: Batch rename pattern builder (`target`, `filter`, `exptime`, `date`, `seq`), **Calibration Frame Organizer** (`FLAT`, `DARK`, `BIAS` into destination subfolders with optional pure-Python **XISF 1.0** `.xisf` export conversion and graceful zero-frame no-op), live `Source → Destination` dry-run table, one-click CSV export and unified **Copy Summary** button, and **Destination Folder + Start** block at the bottom with background `TransferWorker` progress bar and Copy/Move confirmation.
-5. **Bottom Strip (`BottomFilmstripPanel`)**: Horizontal scrollable thumbnail/status strip with stretched miniatures cached in `./data/cache/thumbs/`, `Object · Filter` fallback text, and Accept/Reject badges; clicking a frame synchronizes Center preview, metrics readout, and scatter plot highlight.
+## 6. UI Layout Contract (Guided 4-Step Three-Column Dark Mode)
+1. **Top Menu Bar & Utility Bar**: Menu bar (`File`, `Equipment Profiles`, `Session`, `Help`) plus a compact top navigation bar displaying the 4-step pipeline indicator (`1. Load Frames → 2. Auto-Filter → 3. Review → 4. Export`) alongside lightweight secondary tools: active **Rig / Equipment Profile** dropdown (defaulting to `Default Rig`), **Sessions** history browser button, **Target Progress** button, and **Settings / About & Updates** shortcut.
+2. **Left Column (`LeftIntakePanel` — Steps 1 & 2)**:
+   - **1. Load Frames**: Unified drag-and-drop + `+ Add ▾` (`Add Folder...` / `Add Files...`) **Multi-Source Staging Queue** for Lights (appends & deduplicates paths across multiple nights/folders with expandable file preview and per-entry removal), a collapsible drawer for optional calibration frames (**Flats**, **Darks**, **Bias** + unified `Auto-match Calibration Frames`), **`Scan Frames`** + **`Reset`**, and **`Append to Current Session`**.
+   - **2. Auto-Filter**: Named presets (`Balanced`, `Best Frames (Strict)`, etc.), Auto-Filter & Sensitivity controls, Sky Drift Compensation, primary Star Count / Faint-Cloud sliders, and a collapsible **`Advanced`** drawer keeping technical controls (e.g., `bg_peak_sigma`, manual Median/FWHM/Eccentricity sliders) tidy and beginner-friendly.
+   - Compact collapsible **Target Progress** / Session card at the bottom.
+3. **Center Column (`CenterInspectorPanel` — Step 3: Review)**: Stretched FITS image preview canvas (pan/zoom, tri-state Auto-Stretch / Linear / Manual sliders), live frame quality readout with `Use as Cutoff` buttons, and interactive `pyqtgraph` **Median vs. Star Count** scatter plot.
+4. **Right Column (`RightExportPanel` — Step 4: Export)**: Batch rename pattern builder (`Keep original filenames` default + `{telescope}`), **Calibration Frame Organizer** (`FLAT`, `DARK`, `BIAS` with optional `.xisf` conversion), live `Source → Destination` dry-run table, CSV export & unified **Copy Summary** with an inline **Active Rig** selector/editor, and **Destination Folder + Start + Open Destination Folder** at the bottom.
+5. **Bottom Strip (`BottomFilmstripPanel` — Step 3: Review Carousel)**: Horizontal scrollable thumbnail/status strip with stretched miniatures cached in `./data/cache/thumbs/`, `Object · Filter` fallback text, Accept/Reject badges, and plain-English yellow **rejection-reason banners** next to `REJECT` (e.g. `Obstruction`, `Light Clouds`, `Elongated Stars`, `Bloated Stars`, `Extreme Gradient`, or `Obstruction +1` with full reason tooltip).
 
 ## 7. Milestone Roadmap
 - **Milestone 1 (Done — Scaffold):** Directory structure, `AGENTS.md`, portable `./data/` & SQLite migration bootstrap (`./data/skycull.db`), N.I.N.A.-style profile JSON storage, dark-mode PySide6 three-column layout + filmstrip + About/Terms dialog, and smoke/unit tests.

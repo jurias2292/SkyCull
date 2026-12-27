@@ -12,7 +12,11 @@ from PySide6.QtWidgets import QApplication
 
 from skycull import APP_NAME, APP_VERSION
 from skycull.db.database import Database
-from skycull.ui.dialogs.about_dialog import AboutDialog, is_terms_acknowledged
+from skycull.ui.dialogs.about_dialog import (
+    AboutDialog,
+    is_startup_update_check_enabled,
+    is_terms_acknowledged,
+)
 from skycull.ui.main_window import MainWindow
 from skycull.ui.theme import get_stylesheet
 from skycull.utils.logging_setup import configure_logging
@@ -160,4 +164,6 @@ def run(argv: list[str] | None = None) -> int:
             return 0
 
     window.show()
+    if is_startup_update_check_enabled(db):
+        QTimer.singleShot(1500, lambda: window.check_for_updates_async(silent_if_current=True))
     return app.exec()
