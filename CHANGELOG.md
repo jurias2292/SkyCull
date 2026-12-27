@@ -5,6 +5,27 @@ Download portable Windows builds from the [GitHub Releases](https://github.com/j
 
 ---
 
+## [1.2.0] — 2026-12-27
+
+**Download:** [`SkyCull-v1.2.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip) · [GitHub Release](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.0)
+
+### Added
+- **Multi-Core CPU Parallel Scanning:** `FitsAnalysisWorker` now analyzes FITS/XISF frames and generates thumbnails in parallel across multiple CPU threads (`ThreadPoolExecutor`, leaving 1 core free for the Qt UI and capped at 8 threads for safe peak RAM & disk I/O), significantly accelerating large batches and high-megapixel full-frame sensors with zero GPU dependencies.
+- **Unified `Auto-match Calibration Frames (Flats / Darks / Bias)`:** Expanded automatic calibration matching from Flats-only to a single unified toggle covering **Flats**, **Darks**, and **Bias** from shared library folders using embedded FITS/XISF headers (unaffected by Windows Explorer copy dates):
+  - **Flats:** Matches camera (`INSTRUME`), sensor dimensions & binning, Bayer pattern, focal length (`FOCALLEN` ±3%), and filter (`H ↔ Ha`, `O ↔ OIII`, `S ↔ SII`), ranked by closest `DATE-OBS` night, `ROTATOR` angle, gain, and `FOCUSPOS`.
+  - **Darks:** Matches camera, dimensions/binning, Bayer pattern, exposure time (`EXPTIME` ±5% / ±0.5s, supporting multi-exposure sessions such as `30s` + `180s` simultaneously), and Gain—intentionally ignoring filter, focal length, and rotator so dark libraries reuse across scopes—ranked by matching Offset, closest `CCD-TEMP`, and closest library date.
+  - **Bias:** Matches camera, dimensions/binning, Bayer pattern, and Gain—ignoring exposure, filter, and scope—ranked by matching Offset, temperature, and freshest library date.
+
+### Changed
+- **Unified Calibration Matching Toggle & Readouts:** Replaced the Flats-only checkbox with one **`Auto-match Calibration Frames (Flats / Darks / Bias)`** option below the calibration rows, updated inspector banners and completion dialogs to report matched vs. total counts across Flats, Darks, and Bias, and re-syncs calibration matching automatically whenever Light acceptance thresholds change.
+
+### Fixed
+- **Thread-Safe SEP Buffer Sizing:** Protected SEP's global `pixstack` buffer update with a monotonic thread lock (`_ensure_sep_pixstack`) so parallel worker threads can never race or shrink the extraction buffer when small and large frames run concurrently.
+- **Deterministic Multi-Core Frame Ordering & Cancellation:** Guaranteed that parallel CPU analysis preserves exact deterministic frame ordering regardless of thread completion order and cleanly cancels queued work when the user clicks **Cancel**.
+- **Calibration Export Readiness Readout (`RightExportPanel`):** Fixed the Calibration Frame Organizer summary count to accurately display matched/total counts for **Darks** and **Bias** alongside **Flats** (previously only Flats showed `matched/total`), and ensured rejected/unmatched Darks and Bias are cleanly excluded from export.
+
+---
+
 ## [1.1.0] — 2026-12-25
 
 **Download:** [`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip) · [GitHub Release](https://github.com/jurias2292/SkyCull/releases/tag/v1.1.0)

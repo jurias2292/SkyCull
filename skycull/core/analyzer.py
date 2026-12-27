@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import threading
 
 import numpy as np
 import sep
@@ -15,6 +16,23 @@ from skycull.core.fits_parser import extract_luminance, load_fits_frame
 from skycull.core.models import EffectiveThresholds, FrameRecord, ThresholdConfig
 
 OBSTRUCTION_PEAK_EXCESS_SIGMA = 2.5
+_SEP_PIXSTACK_LOCK = threading.Lock()
+_SEP_PIXSTACK_CURRENT = 0
+
+
+def _ensure_sep_pixstack(needed: int) -> None:
+    """Thread-safely and monotonically raise SEP's pixel stack buffer for large/dense frames."""
+    global _SEP_PIXSTACK_CURRENT
+    target = max(300_000, min(5_000_000, int(needed)))
+    if target <= _SEP_PIXSTACK_CURRENT:
+        return
+    with _SEP_PIXSTACK_LOCK:
+        if target > _SEP_PIXSTACK_CURRENT:
+            try:
+                sep.set_extract_pixstack(target)
+                _SEP_PIXSTACK_CURRENT = target
+            except Exception:
+                pass
 
 
 def _utc_now_iso() -> str:
@@ -125,10 +143,7 @@ def analyze_image_array(
     bg_peak_sigma = max_dev / max(bg_rms, 1e-5)
 
     # Ensure sufficient SEP internal pixel buffer for dense star fields (up to 61 MP full-frame)
-    try:
-        sep.set_extract_pixstack(max(300_000, min(5_000_000, h * w // 4)))
-    except Exception:
-        pass
+    _ensure_sep_pixstack(h * w // 4)
 
     err_val = max(bg_rms, 1e-5)
     # On 2x2 superpixel-binned Bayer frames, 3 superpixels = 12 raw pixels (catches undersampled

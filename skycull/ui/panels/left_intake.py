@@ -113,7 +113,8 @@ class LeftIntakePanel(QWidget):
     scan_requested = Signal()
     reset_session_requested = Signal()
     cancel_requested = Signal()
-    auto_match_flats_toggled = Signal(bool)
+    auto_match_calibration_toggled = Signal(bool)
+    auto_match_flats_toggled = auto_match_calibration_toggled  # backwards-compatible alias
     browse_sessions_requested = Signal()
     session_goals_requested = Signal()
 
@@ -373,22 +374,28 @@ class LeftIntakePanel(QWidget):
         self.progress_container.setLayout(progress_row)
         self.progress_container.setVisible(False)
 
-        self.auto_match_flats_chk = QCheckBox("Auto-match Flats to loaded Lights")
-        self.auto_match_flats_chk.setChecked(False)
-        self.auto_match_flats_chk.setToolTip(
-            "When checked, automatically matches Flats from a shared folder against your loaded "
-            "Lights using embedded FITS/XISF metadata (camera, dimensions, focal length FOCALLEN, "
-            "filter, capture DATE-OBS closest night, and rotator angle)—ignoring Windows file dates "
-            "and rejecting flats from other scopes, filters, or older nights."
+        self.auto_match_calibration_chk = QCheckBox(
+            "Auto-match Calibration Frames (Flats / Darks / Bias)"
         )
-        self.auto_match_flats_chk.toggled.connect(self.auto_match_flats_toggled.emit)
+        self.auto_match_calibration_chk.setChecked(False)
+        self.auto_match_calibration_chk.setToolTip(
+            "When checked, automatically matches uploaded Flats, Darks, and Bias from shared "
+            "folders against your loaded Lights using embedded FITS/XISF headers—ignoring Windows "
+            "Explorer copy dates:\n"
+            "• Flats: camera, dimensions/binning, Bayer, focal length (FOCALLEN), filter, closest night & rotator\n"
+            "• Darks: camera, dimensions/binning, Bayer, exposure (EXPTIME), gain, offset, closest temp & date\n"
+            "• Bias: camera, dimensions/binning, Bayer, gain, offset & closest library date\n\n"
+            "Unmatched calibration frames are flagged Rejected and excluded from export."
+        )
+        self.auto_match_calibration_chk.toggled.connect(self.auto_match_calibration_toggled.emit)
+        self.auto_match_flats_chk = self.auto_match_calibration_chk  # backwards-compatible alias
 
         layout.addLayout(lights_top)
         layout.addLayout(lights_btns)
         layout.addLayout(flats_row)
-        layout.addWidget(self.auto_match_flats_chk)
         layout.addLayout(darks_row)
         layout.addLayout(bias_row)
+        layout.addWidget(self.auto_match_calibration_chk)
         layout.addLayout(action_row)
         layout.addWidget(self.append_session_chk)
         layout.addWidget(self.progress_container)
@@ -892,14 +899,17 @@ class LeftIntakePanel(QWidget):
     def append_to_session_enabled(self) -> bool:
         return self.append_session_chk.isChecked()
 
+    def auto_match_calibration_enabled(self) -> bool:
+        return self.auto_match_calibration_chk.isChecked()
+
     def auto_match_flats_enabled(self) -> bool:
-        return self.auto_match_flats_chk.isChecked()
+        return self.auto_match_calibration_enabled()
 
     def reset_session_ui(self) -> None:
         """Reset all intake rows, append toggle, session name, nights list, and cutoff hint back to defaults."""
         self.clear_all_origins()
         self.append_session_chk.setChecked(False)
-        self.auto_match_flats_chk.setChecked(False)
+        self.auto_match_calibration_chk.setChecked(False)
         self._last_effective = None
         self.set_filter_exposure_groups([])
         self.set_auto_session_name("New Session")

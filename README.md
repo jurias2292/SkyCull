@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip"><strong>⬇ Download Latest Version (v1.1.0 — Windows Portable ZIP)</strong></a>
+  <a href="https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip"><strong>⬇ Download Latest Version (v1.2.0 — Windows Portable ZIP)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/jurias2292/SkyCull/releases/latest">Latest Release Notes</a>
   &nbsp;·&nbsp;
@@ -35,7 +35,7 @@
 
 SkyCull is distributed as a **portable Windows application**—no installer, admin privileges, or Python environment required.
 
-1. Download the latest release (**[`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip)**) or pick a specific version from the [Versions & Downloads](#versions--downloads) table below.
+1. Download the latest release (**[`SkyCull-v1.2.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip)**) or pick a specific version from the [Versions & Downloads](#versions--downloads) table below.
 2. Extract the ZIP archive into any folder you choose (for example, `SkyCull\`).
 3. Double-click **`SkyCull.exe`** to launch.
 4. **Windows SmartScreen prompt:** Because this portable release is unsigned, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **`More info`** → **`Run anyway`** to start SkyCull.
@@ -49,7 +49,8 @@ The newest recommended version is always listed first. Older versions remain ava
 
 | Version | Status | Release Date | Portable Windows Download | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **`v1.1.0`** | **Latest (Recommended)** | 2026-12-25 | **[`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip)** | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.1.0) — Smart Flat Matcher, per-(Filter, Exposure) Auto grouping, reference-frame cutoffs, Sigma slider, Elongated badges, rolling-median drift compensation, multi-sensor arcsec FWHM, adaptive layout |
+| **`v1.2.0`** | **Latest (Recommended)** | 2026-12-27 | **[`SkyCull-v1.2.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip)** | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.0) — Multi-core CPU parallel FITS/XISF scanning, unified Auto-match Calibration Frames (Flats, Darks & Bias), thread-safe SEP & export counter fixes |
+| `v1.1.0` | Previous | 2026-12-25 | [`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.1.0) — Smart Flat Matcher, per-(Filter, Exposure) Auto grouping, reference-frame cutoffs, Sigma slider, Elongated badges, rolling-median drift compensation, multi-sensor arcsec FWHM, adaptive layout |
 | `v1.0.0` | Previous | 2026-12-25 | [`SkyCull-v1.0.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.0.0/SkyCull-v1.0.0-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.0.0) — Initial portable Windows release |
 
 > Looking for the full archive or source snapshots? Visit the **[GitHub Releases](https://github.com/jurias2292/SkyCull/releases)** page or read the full **[`CHANGELOG.md`](CHANGELOG.md)**.
@@ -68,15 +69,16 @@ The newest recommended version is always listed first. Older versions remain ava
 
 ## Key Features
 
-- **Automated FITS & XISF Quality Triage (`astropy` + `sep`)**
+- **Automated Multi-Core FITS & XISF Quality Triage (`astropy` + `sep`)**
+  - Parallel multi-core CPU scanning (automatically scales up to 8 CPU threads while keeping a core free for the UI and releasing pixel buffers immediately after thumbnailing) for fast 200+ frame and high-megapixel batches with zero GPU driver requirements.
   - Detects star count, background median & RMS, FWHM/HFR (displayed in both pixels and arcseconds when `XPIXSZ` + `FOCALLEN` or Equipment Profile scale is available), eccentricity, adaptive per-target faint-cloud score, and outer-border obstruction/gradient anomalies (such as roof beams or trees) while remaining safe for bright nebulae, dithering, wide-field OSC, and high-megapixel full-frame sensors.
   - Supports **per-`(Filter, Exposure)` Auto (MAD/IQR)** culling with configurable **Sigma / Sensitivity** (`Strict 1.5σ`, `Balanced 2.5σ`, `Lenient 3.5σ`, or custom), optional **chronological rolling-median sky-brightness drift compensation**, **Use Selected Frame as Cutoff** reference buttons, built-in target-based presets (*Best Frames (Strict)*, *Bright Nebula / High Contrast*, *Galaxies (Core & Star-Shape Safe)*, *Broadband*, *Narrowband*), and custom JSON presets.
 - **Interactive Dark-Mode Inspector (`PySide6` + `pyqtgraph`)**
   - Screen-resolution-adaptive initial window and pane layout (freely resizable) with pan/zoom preview canvas and tri-state stretching: **Auto-Stretch (STF)** on, **Raw Linear (unstretched)** off, and live **Manual `Shadows / Midtones / Highlights`** sliders.
   - Subtle **`Elongated`** warning badges on both the live readout and filmstrip thumbnails for wind-gust or guiding spikes, plus a clickable **Median vs. Star Count** scatter plot and mouse-wheel-scrollable bottom filmstrip synchronized across every view.
-- **Flexible 4-Row Intake, Smart Flat Matching & Multi-Night Sessions**
+- **Flexible 4-Row Intake, Unified Calibration Auto-Matching & Multi-Night Sessions**
   - Independent Origin selectors for **Lights**, **Flats**, **Darks**, and **Bias**—each supporting both **Browse Folder...** and multi-select **Browse Files...** (`.fit`, `.fits`, `.fts`, `.xisf`).
-  - **Smart Flat Matcher (`Auto-match Flats to loaded Lights`)**: scans a shared Flats folder (such as an ASIAIR MasterFlat archive) and automatically matches the right flats to your Lights using embedded FITS/XISF headers (`INSTRUME`, dimensions/binning, `FOCALLEN`, `FILTER`, `DATE-OBS` closest night, and `ROTATOR` angle)—unaffected by Windows Explorer copy dates.
+  - **Auto-match Calibration Frames (`Flats / Darks / Bias`)**: point any calibration row at a shared archive folder (such as an ASIAIR MasterFlat / Dark / Bias library) and match the exact frames for your Lights using embedded FITS/XISF headers—unaffected by Windows Explorer copy dates (Flats by camera, geometry, `FOCALLEN`, filter, closest night & `ROTATOR`; Darks by camera, geometry, `EXPTIME`, gain, offset, closest `CCD-TEMP` & library date; Bias by camera, geometry, gain, offset & freshest library date).
   - **Append to current session** mode with automatic file-path deduplication, **Saved Sessions** reloader (with date + time timestamps), and a dedicated **Session Goals & Progress** horizontal bar chart per filter.
 - **Non-Destructive Export, `{telescope}` Renaming & XISF 1.0 Conversion**
   - Defaults to **Copy** mode with live `Source → Destination` dry-run previews and collision safety (never deletes or overwrites raw originals; **Move** requires explicit confirmation).
