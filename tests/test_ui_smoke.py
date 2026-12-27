@@ -46,7 +46,7 @@ def test_main_window_boots_and_syncs_frame_selection(qapp: QApplication, tmp_pat
     window = MainWindow(paths=paths, db=db, profile_store=store)
 
     assert window.windowTitle() == "SkyCull"
-    assert APP_VERSION == "1.1.0"
+    assert APP_VERSION == "1.2.0"
     assert window.right_panel.current_operation_mode() == "COPY"
     assert window.right_panel.open_dest_btn.isEnabled() is False
     assert get_asset_path("skycull_icon.ico").is_file()
@@ -708,7 +708,7 @@ def test_advanced_culling_ui_controls_reference_cutoff_and_elongated_badges(
 def test_smart_flat_matcher_ui_toggle_and_export_filtering(
     qapp: QApplication, tmp_path: Path
 ) -> None:
-    """Verify Auto-match Flats UI toggle marks matched/unmatched flats and filters dry-run preview."""
+    """Verify unified Auto-match Calibration Frames UI toggle matches Flats/Darks/Bias and filters export."""
     paths, db, store = bootstrap_services(base_dir=tmp_path)
     window = MainWindow(paths=paths, db=db, profile_store=store)
     window.suppress_completion_dialogs = True
@@ -721,6 +721,10 @@ def test_smart_flat_matcher_ui_toggle_and_export_filtering(
             frame_type="LIGHT",
             target_name="M33",
             filter_name="H",
+            exposure_s=60.0,
+            gain=202.0,
+            offset_val=50.0,
+            sensor_temp_c=-10.0,
             obs_night="2026-08-18",
             width=3840,
             height=2160,
@@ -763,27 +767,102 @@ def test_smart_flat_matcher_ui_toggle_and_export_filtering(
             rotator_deg=122.0,
             status="ACCEPTED",
         ),
+        FrameRecord(
+            id=4,
+            file_path=str(tmp_path / "Dark_60s_G202.fit"),
+            file_name="Dark_60s_G202.fit",
+            frame_type="DARK",
+            exposure_s=60.0,
+            gain=202.0,
+            offset_val=50.0,
+            sensor_temp_c=-10.0,
+            obs_night="2026-08-10",
+            width=3840,
+            height=2160,
+            binning=1,
+            camera_name="ZWO ASI585MM Air",
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=5,
+            file_path=str(tmp_path / "Dark_180s_G202.fit"),
+            file_name="Dark_180s_G202.fit",
+            frame_type="DARK",
+            exposure_s=180.0,
+            gain=202.0,
+            offset_val=50.0,
+            sensor_temp_c=-10.0,
+            obs_night="2026-08-10",
+            width=3840,
+            height=2160,
+            binning=1,
+            camera_name="ZWO ASI585MM Air",
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=6,
+            file_path=str(tmp_path / "Bias_585MM_G202.fit"),
+            file_name="Bias_585MM_G202.fit",
+            frame_type="BIAS",
+            gain=202.0,
+            offset_val=50.0,
+            obs_night="2026-08-10",
+            width=3840,
+            height=2160,
+            binning=1,
+            camera_name="ZWO ASI585MM Air",
+            status="ACCEPTED",
+        ),
+        FrameRecord(
+            id=7,
+            file_path=str(tmp_path / "Bias_2600MC_G100.fit"),
+            file_name="Bias_2600MC_G100.fit",
+            frame_type="BIAS",
+            gain=100.0,
+            obs_night="2026-08-10",
+            width=6248,
+            height=4176,
+            binning=1,
+            bayer_pattern="RGGB",
+            camera_name="ZWO ASI2600MC Pro",
+            status="ACCEPTED",
+        ),
     ]
     window.load_frames(frames)
 
-    # Toggle Auto-match Flats ON -> Flat #2 matched, Flat #3 rejected for 714mm != 384mm
-    window.left_panel.auto_match_flats_chk.setChecked(True)
+    # Toggle Auto-match Calibration Frames ON -> matches Flat #2, Dark #4, Bias #6; rejects #3, #5, #7
+    window.left_panel.auto_match_calibration_chk.setChecked(True)
     assert window._frames_by_id[2].status == "ACCEPTED"
     assert window._frames_by_id[3].status == "REJECTED"
-    assert "1/2 matched flats" in window.right_panel.flats_count_lbl.text()
+    assert window._frames_by_id[4].status == "ACCEPTED"
+    assert window._frames_by_id[5].status == "REJECTED"
+    assert window._frames_by_id[6].status == "ACCEPTED"
+    assert window._frames_by_id[7].status == "REJECTED"
+
+    count_txt = window.right_panel.flats_count_lbl.text()
+    assert "1/2 matched flats" in count_txt
+    assert "1/2 matched darks" in count_txt
+    assert "1/2 matched biases" in count_txt
 
     window.select_frame(2)
     assert window.center_panel.match_note_lbl.isHidden() is False
     assert "384mm" in window.center_panel.match_note_lbl.text()
 
-    window.select_frame(3)
-    assert window.center_panel.reject_reason_lbl.isHidden() is False
-    assert "focal length" in window.center_panel.reject_reason_lbl.text()
+    window.select_frame(4)
+    assert window.center_panel.match_note_lbl.isHidden() is False
+    assert "Matched Dark" in window.center_panel.match_note_lbl.text()
 
-    # Dry-run calibration mapping includes ONLY the 1 matched flat
+    window.select_frame(5)
+    assert window.center_panel.reject_reason_lbl.isHidden() is False
+    assert "exposure" in window.center_panel.reject_reason_lbl.text()
+
+    # Dry-run calibration mapping includes ONLY the 3 matched calibration frames (1 flat, 1 dark, 1 bias)
     cal_plan = window.right_panel.preview_organize_calibration()
-    assert len(cal_plan) == 1
-    assert cal_plan[0].source.name == "Flat_384_H.fit"
+    assert {p.source.name for p in cal_plan} == {
+        "Flat_384_H.fit",
+        "Dark_60s_G202.fit",
+        "Bias_585MM_G202.fit",
+    }
     window.close()
 
 

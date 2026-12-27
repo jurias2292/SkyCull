@@ -36,7 +36,10 @@ from skycull.core.fits_parser import (
     prepare_preview_luminance,
     stretch_normalized_image,
 )
-from skycull.core.flat_matcher import match_flats_to_lights, reset_flat_matches
+from skycull.core.flat_matcher import (
+    match_calibration_to_lights,
+    reset_calibration_matches,
+)
 from skycull.core.models import (
     EffectiveThresholds,
     EquipmentProfile,
@@ -282,7 +285,9 @@ class MainWindow(QMainWindow):
         self.left_panel.scan_requested.connect(self._on_scan_requested)
         self.left_panel.reset_session_requested.connect(self.reset_session)
         self.left_panel.cancel_requested.connect(self._on_cancel_requested)
-        self.left_panel.auto_match_flats_toggled.connect(self._on_auto_match_flats_toggled)
+        self.left_panel.auto_match_calibration_toggled.connect(
+            self._on_auto_match_calibration_toggled
+        )
         self.left_panel.browse_sessions_requested.connect(self.show_session_browser)
         self.left_panel.session_goals_requested.connect(self.show_session_goals)
 
@@ -425,7 +430,7 @@ class MainWindow(QMainWindow):
             cache_dir=self.paths.cache_dir,
             existing_session=existing_session,
             existing_frames=existing_frames,
-            auto_match_flats=self.left_panel.auto_match_flats_enabled(),
+            auto_match_calibration=self.left_panel.auto_match_calibration_enabled(),
             parent=self,
         )
         worker.progress.connect(self._on_worker_progress)
@@ -468,14 +473,27 @@ class MainWindow(QMainWindow):
         lights = [f for f in frames if f.frame_type in ("LIGHT", "UNKNOWN")]
         total_flats = sum(1 for f in frames if f.frame_type == "FLAT")
         matched_flats = sum(1 for f in frames if f.frame_type == "FLAT" and f.status != "REJECTED")
-        darks = sum(1 for f in frames if f.frame_type == "DARK")
-        biases = sum(1 for f in frames if f.frame_type == "BIAS")
+        total_darks = sum(1 for f in frames if f.frame_type == "DARK")
+        matched_darks = sum(1 for f in frames if f.frame_type == "DARK" and f.status != "REJECTED")
+        total_biases = sum(1 for f in frames if f.frame_type == "BIAS")
+        matched_biases = sum(1 for f in frames if f.frame_type == "BIAS" and f.status != "REJECTED")
         accepted = sum(1 for f in lights if f.status == "ACCEPTED")
         rejected = sum(1 for f in lights if f.status == "REJECTED")
+
         flats_txt = (
             f"{matched_flats}/{total_flats} matched flats"
             if matched_flats != total_flats
             else f"{total_flats} flats"
+        )
+        darks_txt = (
+            f"{matched_darks}/{total_darks} matched darks"
+            if matched_darks != total_darks
+            else f"{total_darks} darks"
+        )
+        biases_txt = (
+            f"{matched_biases}/{total_biases} matched biases"
+            if matched_biases != total_biases
+            else f"{total_biases} biases"
         )
 
         if was_append:
@@ -483,27 +501,27 @@ class MainWindow(QMainWindow):
             summary_msg = (
                 f"Appended {added_count} new frame(s) to '{session.name}'{dup_note} — "
                 f"total: {len(lights)} lights ({accepted} accepted, {rejected} rejected), "
-                f"{flats_txt}, {darks}D/{biases}B calibration."
+                f"{flats_txt}, {darks_txt}, {biases_txt}."
             )
             dialog_title = "Frames Appended"
             dialog_body = (
                 f"Added {added_count} new frame(s) to the current session{dup_note}.\n\n"
                 f"Session: {session.name}\n"
                 f"Total light frames: {len(lights)} ({accepted} accepted, {rejected} rejected)\n"
-                f"Total calibration frames: {flats_txt}, {darks} darks, {biases} biases"
+                f"Total calibration frames: {flats_txt}, {darks_txt}, {biases_txt}"
             )
         else:
             summary_msg = (
                 f"Your files have been loaded and analyzed — '{session.name}': "
                 f"{len(lights)} lights ({accepted} accepted, {rejected} rejected), "
-                f"{flats_txt}, {darks}D/{biases}B calibration."
+                f"{flats_txt}, {darks_txt}, {biases_txt}."
             )
             dialog_title = "Analysis Complete"
             dialog_body = (
                 f"Your files have been loaded and analyzed.\n\n"
                 f"Session: {session.name}\n"
                 f"Light frames: {len(lights)} ({accepted} accepted, {rejected} rejected)\n"
-                f"Calibration frames: {flats_txt}, {darks} darks, {biases} biases"
+                f"Calibration frames: {flats_txt}, {darks_txt}, {biases_txt}"
             )
 
         self.statusBar().showMessage(summary_msg)
@@ -712,8 +730,8 @@ class MainWindow(QMainWindow):
             drift_window=config.drift_window,
         )
         effective = evaluate_thresholds(self._frames, config, respect_locked=True)
-        if self.left_panel.auto_match_flats_enabled():
-            match_flats_to_lights(self._frames, respect_locked=True)
+        if self.left_panel.auto_match_calibration_enabled():
+            match_calibration_to_lights(self._frames, respect_locked=True)
         self.db.update_frame_statuses(self._frames)
         self.left_panel.set_effective_thresholds_hint(effective)
         self.center_panel.set_frames(self._frames)
@@ -776,26 +794,51 @@ class MainWindow(QMainWindow):
                 "border-radius: 4px; padding: 1px 8px; font-weight: 600;"
             )
 
-    def _on_auto_match_flats_toggled(self, enabled: bool) -> None:
+    def _on_auto_match_calibration_toggled(self, enabled: bool) -> None:
         if not self._frames:
             self.statusBar().showMessage(
-                "Smart Flat Matching enabled — Flats will be matched against Lights on scan."
+                "Auto-match Calibration Frames enabled — Flats, Darks, and Bias will match Lights on scan."
                 if enabled
-                else "Smart Flat Matching disabled."
+                else "Auto-match Calibration Frames disabled."
             )
             return
 
         if enabled:
-            summary = match_flats_to_lights(self._frames, respect_locked=True)
-            msg = f"Smart Flat Match: {summary.matched_flats}/{summary.total_flats} flat(s) matched"
-            if summary.matched_filters:
-                msg += f" ({', '.join(summary.matched_filters)})"
-            if summary.missing_filters:
-                msg += f" · Missing flats for: {', '.join(summary.missing_filters)}"
+            summary = match_calibration_to_lights(self._frames, respect_locked=True)
+            parts: list[str] = []
+            if summary.flats.total_flats:
+                ftxt = f"{summary.flats.matched_flats}/{summary.flats.total_flats} flats"
+                if summary.flats.matched_filters:
+                    ftxt += f" ({', '.join(summary.flats.matched_filters)})"
+                parts.append(ftxt)
+            if summary.darks.total_darks:
+                dtxt = f"{summary.darks.matched_darks}/{summary.darks.total_darks} darks"
+                if summary.darks.matched_exposures:
+                    dtxt += f" ({', '.join(summary.darks.matched_exposures)})"
+                parts.append(dtxt)
+            if summary.biases.total_biases:
+                parts.append(f"{summary.biases.matched_biases}/{summary.biases.total_biases} biases")
+
+            msg = (
+                "Calibration Match: " + " · ".join(parts)
+                if parts
+                else "Auto-match Calibration Frames enabled (no calibration frames loaded yet)."
+            )
+            missing_bits: list[str] = []
+            if summary.flats.total_flats and summary.flats.missing_filters:
+                missing_bits.append(f"flats: {', '.join(summary.flats.missing_filters)}")
+            if summary.darks.total_darks and summary.darks.missing_exposures:
+                missing_bits.append(f"darks: {', '.join(summary.darks.missing_exposures)}")
+            if missing_bits:
+                msg += " · Missing " + "; ".join(missing_bits)
         else:
-            reset_flat_matches(self._frames, respect_locked=True)
-            total_flats = sum(1 for f in self._frames if f.frame_type == "FLAT")
-            msg = f"Smart Flat Matching disabled — {total_flats} flat(s) restored to Accepted."
+            reset_calibration_matches(self._frames, respect_locked=True)
+            total_cal = sum(
+                1 for f in self._frames if f.frame_type in ("FLAT", "DARK", "BIAS")
+            )
+            msg = (
+                f"Auto-match Calibration Frames disabled — {total_cal} calibration frame(s) restored to Accepted."
+            )
 
         self.db.update_frame_statuses(self._frames)
         if self._selected_frame_id is not None:
@@ -804,6 +847,9 @@ class MainWindow(QMainWindow):
         self.filmstrip_panel.select_frame(self._selected_frame_id)
         self.right_panel.set_frames(self._frames)
         self.statusBar().showMessage(msg)
+
+    def _on_auto_match_flats_toggled(self, enabled: bool) -> None:
+        self._on_auto_match_calibration_toggled(enabled)
 
     def _on_scan_requested(self) -> None:
         lights = self.left_panel.selected_intake_paths()

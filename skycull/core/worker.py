@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import logging
+import os
 import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -28,12 +30,51 @@ from skycull.core.fits_parser import (
     discover_fits_files,
     group_frames_by_night,
 )
-from skycull.core.flat_matcher import match_flats_to_lights
+from skycull.core.flat_matcher import match_calibration_to_lights
 from skycull.core.models import FrameRecord, SessionRecord, ThresholdConfig
 from skycull.core.xisf_writer import convert_fits_to_xisf
 from skycull.db.database import Database
 
 logger = logging.getLogger("skycull.core.worker")
+
+
+def recommended_analysis_workers(total_items: int, requested: int | None = None) -> int:
+    """Choose a safe multi-core CPU thread count (leaves 1 core for UI, capped at 8 for RAM/IO)."""
+    item_cap = max(1, int(total_items))
+    if requested is not None:
+        return max(1, min(int(requested), item_cap))
+    cpus = os.cpu_count() or 1
+    default_workers = max(1, min(8, cpus - 1 if cpus > 1 else 1))
+    return min(default_workers, item_cap)
+
+
+def _analyze_and_thumbnail(
+    file_path: Path,
+    forced_type: str | None,
+    thumbnail_max_dim: int,
+) -> tuple[FrameRecord | None, np.ndarray | None]:
+    """Worker helper: analyze one FITS/XISF file and immediately release raw pixel memory."""
+    try:
+        record, raw_data = analyze_fits_file(
+            file_path,
+            forced_frame_type=forced_type,
+        )
+    except Exception as exc:
+        logger.warning("Failed to analyze image '%s': %s", file_path, exc)
+        return None, None
+
+    thumb: np.ndarray | None = None
+    if raw_data is not None:
+        try:
+            thumb = auto_stretch_image(
+                raw_data,
+                bayer_pattern=record.bayer_pattern,
+                max_dim=thumbnail_max_dim,
+                stf=True,
+            )
+        except Exception as exc:
+            logger.warning("Thumbnail generation failed for '%s': %s", file_path, exc)
+    return record, thumb
 
 
 def thumbnail_cache_path(cache_dir: Path, session_id: int, frame_id: int) -> Path:
@@ -109,7 +150,9 @@ class FitsAnalysisWorker(QThread):
         calibration_paths: Mapping[str, Sequence[str | Path]] | None = None,
         existing_session: SessionRecord | None = None,
         existing_frames: Sequence[FrameRecord] | None = None,
+        auto_match_calibration: bool = False,
         auto_match_flats: bool = False,
+        max_workers: int | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -132,7 +175,9 @@ class FitsAnalysisWorker(QThread):
         self._thumbnail_max_dim = thumbnail_max_dim
         self._existing_session = existing_session
         self._existing_frames = list(existing_frames) if existing_frames is not None else []
-        self._auto_match_flats = bool(auto_match_flats)
+        self._auto_match_calibration = bool(auto_match_calibration or auto_match_flats)
+        self._requested_workers = max_workers
+        self.workers_used: int = 1
         self.was_append: bool = existing_session is not None and existing_session.id is not None
         self.added_count: int = 0
         self.skipped_duplicates: int = 0
@@ -188,47 +233,95 @@ class FitsAnalysisWorker(QThread):
                 work_items = filtered_items
 
             total = len(work_items)
-            new_frames: list[FrameRecord] = []
+            results_by_idx: dict[int, FrameRecord] = {}
             thumbs_by_path: dict[str, np.ndarray] = {}
 
-            for idx, (file_path, forced_type) in enumerate(work_items, start=1):
-                if self._is_cancelled():
-                    self.cancelled.emit()
-                    return
+            workers = recommended_analysis_workers(total, requested=self._requested_workers)
+            self.workers_used = workers
 
-                verb = f"Indexing {forced_type}" if forced_type else "Analyzing"
-                self.progress.emit(idx - 1, total, f"{verb} {file_path.name} ({idx}/{total})...")
-                try:
-                    record, raw_data = analyze_fits_file(
-                        file_path,
-                        forced_frame_type=forced_type,
+            if workers <= 1 or total <= 2:
+                self.workers_used = 1
+                for idx, (file_path, forced_type) in enumerate(work_items, start=1):
+                    if self._is_cancelled():
+                        self.cancelled.emit()
+                        return
+                    verb = f"Indexing {forced_type}" if forced_type else "Analyzing"
+                    self.progress.emit(idx - 1, total, f"{verb} {file_path.name} ({idx}/{total})...")
+                    record, thumb = _analyze_and_thumbnail(
+                        file_path, forced_type, self._thumbnail_max_dim
                     )
-                except Exception as exc:
-                    logger.warning("Failed to analyze image '%s': %s", file_path, exc)
-                    continue
+                    if record is not None:
+                        results_by_idx[idx - 1] = record
+                        if thumb is not None:
+                            thumbs_by_path[record.file_path] = thumb
+                        self.frame_analyzed.emit(record, thumb)
+                    done_verb = f"Indexed {forced_type}" if forced_type else "Analyzed"
+                    self.progress.emit(idx, total, f"{done_verb} {file_path.name} ({idx}/{total})")
+            else:
+                self.progress.emit(
+                    0, total, f"Analyzing {total} frames across {workers} CPU threads..."
+                )
+                completed = 0
+                next_submit = 0
+                max_in_flight = workers * 2
+                pending: dict[Future[tuple[FrameRecord | None, np.ndarray | None]], tuple[int, Path, str | None]] = {}
 
-                thumb: np.ndarray | None = None
-                if raw_data is not None:
-                    try:
-                        thumb = auto_stretch_image(
-                            raw_data,
-                            bayer_pattern=record.bayer_pattern,
-                            max_dim=self._thumbnail_max_dim,
-                            stf=True,
+                executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="skycull-cpu")
+                try:
+                    while next_submit < total and len(pending) < max_in_flight:
+                        fp, ft = work_items[next_submit]
+                        fut = executor.submit(
+                            _analyze_and_thumbnail, fp, ft, self._thumbnail_max_dim
                         )
-                        thumbs_by_path[record.file_path] = thumb
-                    except Exception as exc:
-                        logger.warning("Thumbnail generation failed for '%s': %s", file_path, exc)
+                        pending[fut] = (next_submit, fp, ft)
+                        next_submit += 1
 
-                new_frames.append(record)
-                self.frame_analyzed.emit(record, thumb)
-                done_verb = f"Indexed {forced_type}" if forced_type else "Analyzed"
-                self.progress.emit(idx, total, f"{done_verb} {file_path.name} ({idx}/{total})")
+                    while pending:
+                        if self._is_cancelled():
+                            for fut in pending:
+                                fut.cancel()
+                            executor.shutdown(wait=True, cancel_futures=True)
+                            self.cancelled.emit()
+                            return
+
+                        done_set, _ = wait(pending.keys(), return_when=FIRST_COMPLETED)
+                        for fut in done_set:
+                            orig_idx, fp, ft = pending.pop(fut)
+                            completed += 1
+                            try:
+                                record, thumb = fut.result()
+                            except Exception as exc:
+                                logger.warning("Parallel analysis error for '%s': %s", fp, exc)
+                                record, thumb = None, None
+
+                            if record is not None:
+                                results_by_idx[orig_idx] = record
+                                if thumb is not None:
+                                    thumbs_by_path[record.file_path] = thumb
+                                self.frame_analyzed.emit(record, thumb)
+
+                            done_verb = f"Indexed {ft}" if ft else "Analyzed"
+                            self.progress.emit(
+                                completed,
+                                total,
+                                f"{done_verb} {fp.name} ({completed}/{total} · {workers} CPU threads)",
+                            )
+
+                            if not self._is_cancelled() and next_submit < total:
+                                nfp, nft = work_items[next_submit]
+                                nfut = executor.submit(
+                                    _analyze_and_thumbnail, nfp, nft, self._thumbnail_max_dim
+                                )
+                                pending[nfut] = (next_submit, nfp, nft)
+                                next_submit += 1
+                finally:
+                    executor.shutdown(wait=True, cancel_futures=True)
 
             if self._is_cancelled():
                 self.cancelled.emit()
                 return
 
+            new_frames = [results_by_idx[i] for i in sorted(results_by_idx)]
             self.added_count = len(new_frames)
             frames = (list(self._existing_frames) + new_frames) if self.was_append else new_frames
             if not frames:
@@ -246,8 +339,8 @@ class FitsAnalysisWorker(QThread):
                 self._threshold_config,
                 respect_locked=self.was_append,
             )
-            if self._auto_match_flats:
-                match_flats_to_lights(frames, respect_locked=self.was_append)
+            if self._auto_match_calibration:
+                match_calibration_to_lights(frames, respect_locked=self.was_append)
 
             target_name = next((f.target_name for f in frames if f.target_name), "")
             db = Database(self._db_path)

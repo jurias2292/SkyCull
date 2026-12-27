@@ -515,20 +515,20 @@ class RightExportPanel(QWidget):
     def set_frames(self, frames: list[FrameRecord]) -> None:
         self._frames = list(frames)
         total_flats = sum(1 for f in self._frames if f.frame_type == "FLAT")
+        total_darks = sum(1 for f in self._frames if f.frame_type == "DARK")
+        total_biases = sum(1 for f in self._frames if f.frame_type == "BIAS")
         flats, darks, biases = self._calibration_counts()
-        total_cal = total_flats + darks + biases
+        total_cal = total_flats + total_darks + total_biases
         if total_cal == 0:
             self.flats_count_lbl.setText(
                 "Detected: 0 flats · 0 darks · 0 biases (graceful no-op when none present)"
             )
-        elif flats != total_flats:
-            self.flats_count_lbl.setText(
-                f"Detected: {flats}/{total_flats} matched flats · {darks} darks · {biases} biases "
-                f"({flats + darks + biases} ready)"
-            )
         else:
+            f_txt = f"{flats}/{total_flats} matched flats" if flats != total_flats else f"{flats} flats"
+            d_txt = f"{darks}/{total_darks} matched darks" if darks != total_darks else f"{darks} darks"
+            b_txt = f"{biases}/{total_biases} matched biases" if biases != total_biases else f"{biases} biases"
             self.flats_count_lbl.setText(
-                f"Detected: {flats} flats · {darks} darks · {biases} biases ({flats + darks + biases} ready)"
+                f"Detected: {f_txt} · {d_txt} · {b_txt} ({flats + darks + biases} ready)"
             )
         self._update_rename_preview()
         self._refresh_summary_preview()

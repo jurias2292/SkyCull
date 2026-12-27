@@ -48,7 +48,7 @@ SkyCull/
 ├── skycull/
 │   ├── __init__.py             # App name & version constants
 │   ├── app.py                  # QApplication bootstrap, theme setup, DB init
-│   ├── core/                   # Domain models, FITS I/O, SEP analyzer, flat matcher, exporter, XISF writer, QThread workers
+│   ├── core/                   # Domain models, FITS I/O, SEP analyzer, calibration matcher (Flats/Darks/Bias), exporter, XISF writer, multi-core QThread workers
 │   │   ├── models.py
 │   │   ├── fits_parser.py
 │   │   ├── analyzer.py
