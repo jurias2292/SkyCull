@@ -22,6 +22,8 @@
 <p align="center">
   <a href="https://github.com/jurias2292/SkyCull/releases/download/v1.3.0/SkyCull-v1.3.0-Windows.zip"><strong>⬇ Download Latest Version (v1.3.0 — Windows Portable ZIP)</strong></a>
   &nbsp;·&nbsp;
+  <a href="#video-walkthrough-v130"><strong>▶ Video Walkthrough</strong></a>
+  &nbsp;·&nbsp;
   <a href="https://github.com/jurias2292/SkyCull/releases/latest">Latest Release Notes</a>
   &nbsp;·&nbsp;
   <a href="#versions--downloads">All Versions</a>
@@ -40,6 +42,20 @@ SkyCull is distributed as a **portable Windows application**—no installer, adm
 3. Double-click **`SkyCull.exe`** to launch.
 4. **Windows SmartScreen prompt:** Because this portable release is unsigned, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **`More info`** → **`Run anyway`** to start SkyCull.
 5. On first launch, review and accept the one-time **File Safety & Backup Disclaimer** to continue (it will not appear again once accepted, and your acceptance date stays visible under `Help → About`).
+
+---
+
+## Video Walkthrough (v1.3.0)
+
+New to SkyCull? Watch the full step-by-step walkthrough covering loading frames, Auto-Filter, reviewing results, and exporting cleanly:
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=HZ8QpKkadQ4">
+    <img src="https://img.youtube.com/vi/HZ8QpKkadQ4/maxresdefault.jpg" alt="Watch the SkyCull v1.3.0 Walkthrough on YouTube" width="640" />
+  </a>
+  <br />
+  <a href="https://www.youtube.com/watch?v=HZ8QpKkadQ4"><strong>▶ Watch on YouTube: How to Use SkyCull v1.3.0</strong></a>
+</p>
 
 ---
 
