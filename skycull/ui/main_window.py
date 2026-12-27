@@ -7,12 +7,18 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
+    QPushButton,
     QSplitter,
     QStatusBar,
     QVBoxLayout,
@@ -53,7 +59,10 @@ from skycull.core.worker import (
     save_thumbnail_to_cache,
 )
 from skycull.db.database import Database
-from skycull.ui.dialogs.about_dialog import AboutDialog
+from skycull.ui.dialogs.about_dialog import (
+    AboutDialog,
+    show_update_available_dialog,
+)
 from skycull.ui.dialogs.equipment_profile_dialog import EquipmentProfileDialog
 from skycull.ui.dialogs.session_browser_dialog import SessionBrowserDialog
 from skycull.ui.dialogs.session_goals_dialog import SessionGoalsDialog
@@ -61,9 +70,11 @@ from skycull.ui.panels.bottom_filmstrip import BottomFilmstripPanel, ThumbSource
 from skycull.ui.panels.center_inspector import CenterInspectorPanel
 from skycull.ui.panels.left_intake import LeftIntakePanel
 from skycull.ui.panels.right_export import RightExportPanel
+from skycull.ui.theme import PALETTE
 from skycull.utils.paths import AppPaths, get_asset_path
 from skycull.utils.presets import ThresholdPresetStore
 from skycull.utils.profiles import ProfileStore
+from skycull.utils.updater import UpdateCheckResult, UpdateCheckWorker
 
 logger = logging.getLogger("skycull.ui.main_window")
 
@@ -127,6 +138,9 @@ class MainWindow(QMainWindow):
         self._norm_preview_cache: dict[str, np.ndarray] = {}
         self._selected_frame_id: int | None = None
         self._worker: FitsAnalysisWorker | None = None
+        self._update_worker: UpdateCheckWorker | None = None
+        self._update_silent_mode: bool = False
+        self._loading_profile: bool = False
         self.suppress_completion_dialogs: bool = False
 
         self.setWindowTitle(APP_NAME)
@@ -145,10 +159,8 @@ class MainWindow(QMainWindow):
         self._connect_signals()
         self._apply_adaptive_initial_layout()
 
-        # Sync initial equipment profile into the right summary panel & inspector image-scale fallback
-        initial_profile = self.left_panel.current_profile()
-        self.right_panel.set_equipment_profile(initial_profile)
-        self._sync_profile_pixel_scale(initial_profile)
+        # Populate top-bar & Export rig selectors (defaulting cleanly to Default Rig)
+        self.refresh_profiles()
 
     def _build_menu_bar(self) -> None:
         menu_bar = self.menuBar()
@@ -184,11 +196,11 @@ class MainWindow(QMainWindow):
         profiles_menu.addAction(manage_prof_act)
 
         session_menu = menu_bar.addMenu("&Session")
-        scan_act = QAction("Scan & Analyze Session", self)
+        scan_act = QAction("Scan Frames", self)
         scan_act.triggered.connect(self._on_scan_requested)
         browse_sessions_act = QAction("Browse / Reload Saved Sessions...", self)
         browse_sessions_act.triggered.connect(self.show_session_browser)
-        goals_act = QAction("Session Goals & Progress...", self)
+        goals_act = QAction("Target Progress...", self)
         goals_act.triggered.connect(self.show_session_goals)
         session_menu.addAction(scan_act)
         session_menu.addAction(browse_sessions_act)
@@ -196,9 +208,85 @@ class MainWindow(QMainWindow):
         session_menu.addAction(goals_act)
 
         help_menu = menu_bar.addMenu("&Help")
+        check_upd_act = QAction("Check for Updates...", self)
+        check_upd_act.triggered.connect(lambda: self.check_for_updates_async(silent_if_current=False))
         about_act = QAction("About SkyCull & Disclaimer...", self)
         about_act.triggered.connect(self.show_about_dialog)
+        help_menu.addAction(check_upd_act)
+        help_menu.addSeparator()
         help_menu.addAction(about_act)
+
+    def _build_top_bar(self) -> QFrame:
+        """Compact top navigation bar: 4-step guide on left, Rig/Sessions/Target Progress/Settings on right."""
+        bar = QFrame()
+        bar.setStyleSheet(
+            f"QFrame {{ background-color: {PALETTE['bg_panel']}; "
+            f"border-bottom: 1px solid {PALETTE['border']}; }}"
+        )
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(8)
+
+        self.workflow_guide_lbl = QLabel(
+            f"<span style='color:{PALETTE['accent']}; font-weight:700;'>1. Load Frames</span>"
+            f" <span style='color:{PALETTE['text_muted']};'>›</span> "
+            f"<span style='color:{PALETTE['accent']}; font-weight:700;'>2. Auto-Filter</span>"
+            f" <span style='color:{PALETTE['text_muted']};'>›</span> "
+            f"<span style='color:{PALETTE['accent']}; font-weight:700;'>3. Review</span>"
+            f" <span style='color:{PALETTE['text_muted']};'>›</span> "
+            f"<span style='color:{PALETTE['accent']}; font-weight:700;'>4. Export</span>"
+        )
+        self.workflow_guide_lbl.setStyleSheet("border: none; background: transparent; font-size: 9pt;")
+        layout.addWidget(self.workflow_guide_lbl)
+        layout.addStretch(1)
+
+        # Secondary tools moved cleanly out of the active 4-step pipeline
+        rig_lbl = QLabel("Rig:")
+        rig_lbl.setProperty("role", "muted")
+        rig_lbl.setStyleSheet("border: none; background: transparent;")
+        self.profile_combo = QComboBox()
+        self.profile_combo.setMinimumWidth(145)
+        self.profile_combo.setMaximumWidth(210)
+        self.profile_combo.setToolTip(
+            "Active Equipment Profile (defaults to 'Default Rig'; also selectable in 4. Export)."
+        )
+        self.profile_combo.currentTextChanged.connect(self._on_top_profile_selected)
+
+        self.edit_rig_btn = QPushButton("Edit Rig")
+        self.edit_rig_btn.setProperty("variant", "compact")
+        self.edit_rig_btn.setToolTip("Add or edit saved Equipment Profiles.")
+        self.edit_rig_btn.clicked.connect(lambda: self.show_equipment_profiles_dialog(add_new=False))
+
+        self.sessions_nav_btn = QPushButton("Sessions")
+        self.sessions_nav_btn.setProperty("variant", "compact")
+        self.sessions_nav_btn.setToolTip("Browse or reload saved multi-night sessions from ./data/skycull.db.")
+        self.sessions_nav_btn.clicked.connect(self.show_session_browser)
+
+        self.target_progress_nav_btn = QPushButton("Target Progress")
+        self.target_progress_nav_btn.setProperty("variant", "compact")
+        self.target_progress_nav_btn.setToolTip("Open Target Progress horizontal bar chart per filter.")
+        self.target_progress_nav_btn.clicked.connect(self.show_session_goals)
+
+        self.settings_btn = QPushButton("⚙ Settings")
+        self.settings_btn.setProperty("variant", "compact")
+        settings_menu = QMenu(self)
+        m_prof = settings_menu.addAction("Equipment Profiles...")
+        m_prof.triggered.connect(lambda: self.show_equipment_profiles_dialog(add_new=False))
+        m_upd = settings_menu.addAction("Check for Updates...")
+        m_upd.triggered.connect(lambda: self.check_for_updates_async(silent_if_current=False))
+        settings_menu.addSeparator()
+        m_about = settings_menu.addAction("About & Disclaimer...")
+        m_about.triggered.connect(self.show_about_dialog)
+        self.settings_btn.setMenu(settings_menu)
+
+        layout.addWidget(rig_lbl)
+        layout.addWidget(self.profile_combo)
+        layout.addWidget(self.edit_rig_btn)
+        layout.addSpacing(6)
+        layout.addWidget(self.sessions_nav_btn)
+        layout.addWidget(self.target_progress_nav_btn)
+        layout.addWidget(self.settings_btn)
+        return bar
 
     def _build_workspace(self) -> None:
         central = QWidget()
@@ -206,7 +294,10 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        self.left_panel = LeftIntakePanel(self.profile_store, preset_store=self.preset_store)
+        self.top_bar = self._build_top_bar()
+        root_layout.addWidget(self.top_bar)
+
+        self.left_panel = LeftIntakePanel(preset_store=self.preset_store)
         self.center_panel = CenterInspectorPanel()
         self.right_panel = RightExportPanel(manifest_dir=self.paths.logs_dir)
         self.filmstrip_panel = BottomFilmstripPanel()
@@ -275,13 +366,6 @@ class MainWindow(QMainWindow):
     def _connect_signals(self) -> None:
         self.left_panel.origin_changed.connect(self._on_origin_changed)
         self.left_panel.thresholds_changed.connect(self._on_thresholds_changed)
-        self.left_panel.profile_changed.connect(self._on_profile_changed)
-        self.left_panel.add_profile_requested.connect(
-            lambda: self.show_equipment_profiles_dialog(add_new=True)
-        )
-        self.left_panel.edit_profile_requested.connect(
-            lambda: self.show_equipment_profiles_dialog(add_new=False)
-        )
         self.left_panel.scan_requested.connect(self._on_scan_requested)
         self.left_panel.reset_session_requested.connect(self.reset_session)
         self.left_panel.cancel_requested.connect(self._on_cancel_requested)
@@ -302,6 +386,55 @@ class MainWindow(QMainWindow):
         self.right_panel.operation_mode_changed.connect(self._on_operation_mode_changed)
         self.right_panel.transfers_completed.connect(self._on_transfers_completed)
         self.right_panel.status_message.connect(self.statusBar().showMessage)
+        self.right_panel.profile_selected.connect(self.select_equipment_profile)
+        self.right_panel.edit_profile_requested.connect(
+            lambda: self.show_equipment_profiles_dialog(add_new=False)
+        )
+
+    def refresh_profiles(self, select_name: str | None = None) -> None:
+        """Reload saved Equipment Profiles into both the top bar and 4. Export dropdown."""
+        target_name = select_name or self.profile_combo.currentText().strip() or "Default Rig"
+        self._loading_profile = True
+        try:
+            self.profile_store.ensure_default_profile()
+            profiles = self.profile_store.list_profiles()
+            names = [p.name for p in profiles]
+            self.profile_combo.clear()
+            for name in names:
+                self.profile_combo.addItem(name)
+            idx = self.profile_combo.findText(target_name)
+            if idx < 0:
+                idx = self.profile_combo.findText("Default Rig")
+            if idx >= 0:
+                self.profile_combo.setCurrentIndex(idx)
+            active_name = self.profile_combo.currentText().strip() or "Default Rig"
+            self.right_panel.set_profile_choices(names, active_name)
+        finally:
+            self._loading_profile = False
+
+        if self.profile_combo.count() > 0:
+            self._on_top_profile_selected(self.profile_combo.currentText())
+
+    def select_equipment_profile(self, name: str) -> None:
+        """Select a saved Equipment Profile by name across top bar and 4. Export."""
+        idx = self.profile_combo.findText(name)
+        if idx >= 0 and self.profile_combo.currentIndex() != idx:
+            self.profile_combo.setCurrentIndex(idx)
+        elif idx >= 0:
+            self._on_top_profile_selected(name)
+
+    def current_profile(self) -> EquipmentProfile:
+        name = self.profile_combo.currentText().strip() or "Default Rig"
+        loaded = self.profile_store.load_profile(name)
+        return loaded if loaded is not None else EquipmentProfile(name=name)
+
+    def _on_top_profile_selected(self, name: str) -> None:
+        if self._loading_profile or not name:
+            return
+        profile = self.profile_store.load_profile(name)
+        if profile is None:
+            return
+        self._on_profile_changed(profile)
 
     def _on_origin_changed(self, path: str) -> None:
         self.right_panel.set_origin_dir(path)
@@ -424,7 +557,7 @@ class MainWindow(QMainWindow):
             session_name=self.left_panel.session_name_edit.text(),
             origin_dir=origin_dir,
             destination_dir=self.right_panel.destination_dir(),
-            equipment_profile=self.left_panel.current_profile().name,
+            equipment_profile=self.current_profile().name,
             threshold_config=self.left_panel.current_thresholds(),
             auto_name_session=self.left_panel.should_auto_name_session(),
             cache_dir=self.paths.cache_dir,
@@ -724,22 +857,28 @@ class MainWindow(QMainWindow):
             )
             return
 
-        compute_relative_cloud_scores(
-            self._frames,
-            drift_compensation=config.drift_compensation if config.auto_mode else False,
-            drift_window=config.drift_window,
-        )
-        effective = evaluate_thresholds(self._frames, config, respect_locked=True)
-        if self.left_panel.auto_match_calibration_enabled():
-            match_calibration_to_lights(self._frames, respect_locked=True)
-        self.db.update_frame_statuses(self._frames)
-        self.left_panel.set_effective_thresholds_hint(effective)
-        self.center_panel.set_frames(self._frames)
-        if self._selected_frame_id is not None:
-            self.center_panel.display_frame(self._frames_by_id.get(self._selected_frame_id))
-        self.filmstrip_panel.set_frames(self._frames, thumbnails=self._thumbnails_by_id)
-        self.filmstrip_panel.select_frame(self._selected_frame_id)
-        self.right_panel.set_frames(self._frames)
+        self.left_panel.set_filtering_busy(True, "Updating Auto-Filter...")
+        if len(self._frames) >= 40:
+            QApplication.processEvents()
+        try:
+            compute_relative_cloud_scores(
+                self._frames,
+                drift_compensation=config.drift_compensation if config.auto_mode else False,
+                drift_window=config.drift_window,
+            )
+            effective = evaluate_thresholds(self._frames, config, respect_locked=True)
+            if self.left_panel.auto_match_calibration_enabled():
+                match_calibration_to_lights(self._frames, respect_locked=True)
+            self.db.update_frame_statuses(self._frames)
+            self.left_panel.set_effective_thresholds_hint(effective)
+            self.center_panel.set_frames(self._frames)
+            if self._selected_frame_id is not None:
+                self.center_panel.display_frame(self._frames_by_id.get(self._selected_frame_id))
+            self.filmstrip_panel.set_frames(self._frames, thumbnails=self._thumbnails_by_id)
+            self.filmstrip_panel.select_frame(self._selected_frame_id)
+            self.right_panel.set_frames(self._frames)
+        finally:
+            self.left_panel.set_filtering_busy(False)
 
         lights = [f for f in self._frames if f.frame_type in ("LIGHT", "UNKNOWN")]
         accepted = sum(1 for f in lights if f.status == "ACCEPTED")
@@ -867,7 +1006,7 @@ class MainWindow(QMainWindow):
 
     def show_equipment_profiles_dialog(self, add_new: bool = False) -> None:
         """Open the Equipment Profiles popup dialog to add, edit, or delete saved profiles."""
-        active_name = self.left_panel.current_profile().name
+        active_name = self.current_profile().name
         dialog = EquipmentProfileDialog(
             self.profile_store,
             initial_profile_name=active_name,
@@ -875,7 +1014,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         dialog.exec()
-        self.left_panel.refresh_profiles(select_name=dialog.selected_profile_name)
+        self.refresh_profiles(select_name=dialog.selected_profile_name)
 
     def load_saved_session(self, session_id: int) -> bool:
         """Reload a previously persisted session from SQLite without re-running SEP."""
@@ -894,7 +1033,7 @@ class MainWindow(QMainWindow):
         self.left_panel.set_nights_summary(group_frames_by_night(frames))
 
         if session.equipment_profile:
-            self.left_panel.refresh_profiles(select_name=session.equipment_profile)
+            self.refresh_profiles(select_name=session.equipment_profile)
 
         self.right_panel.set_origin_dir(session.origin_dir)
         self.right_panel.set_destination_dir(session.destination_dir)
@@ -945,13 +1084,55 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def show_about_dialog(self) -> None:
-        """Open the lightweight offline About & Disclaimer dialog."""
+        """Open the lightweight offline About, Disclaimer & Update Checker dialog."""
         dialog = AboutDialog(self.paths, self.db, parent=self)
         dialog.exec()
+
+    def check_for_updates_async(self, silent_if_current: bool = False) -> None:
+        """Run a privacy-safe, one-way GitHub version.json check in the background."""
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
+        self._update_silent_mode = bool(silent_if_current)
+        if not silent_if_current:
+            self.statusBar().showMessage("Checking GitHub for SkyCull updates...")
+        worker = UpdateCheckWorker(current_version=APP_VERSION, parent=self)
+        worker.check_finished.connect(self._on_update_check_finished)
+        worker.finished.connect(self._on_update_worker_cleanup)
+        self._update_worker = worker
+        worker.start()
+
+    def _on_update_check_finished(self, result: UpdateCheckResult) -> None:
+        if result.status == "update_available":
+            self.statusBar().showMessage(
+                f"Update available: SkyCull v{result.latest_version} (current: v{result.current_version})."
+            )
+            if not self.suppress_completion_dialogs:
+                show_update_available_dialog(result, parent=self)
+        elif not self._update_silent_mode:
+            if result.status == "up_to_date":
+                msg = f"You're up to date (v{result.current_version} is the latest version)."
+                self.statusBar().showMessage(msg)
+                if not self.suppress_completion_dialogs:
+                    QMessageBox.information(self, "Up to Date", msg)
+            else:
+                msg = (
+                    "Could not reach GitHub right now to check for updates. "
+                    "Please check your internet connection and try again later."
+                )
+                self.statusBar().showMessage(msg)
+                if not self.suppress_completion_dialogs:
+                    QMessageBox.information(self, "Unable to Check for Updates", msg)
+
+    def _on_update_worker_cleanup(self) -> None:
+        if self._update_worker is not None:
+            self._update_worker.deleteLater()
+            self._update_worker = None
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._worker is not None and self._worker.isRunning():
             self._worker.request_cancel()
             self._worker.wait(3000)
+        if self._update_worker is not None and self._update_worker.isRunning():
+            self._update_worker.wait(1000)
         self.right_panel.wait_for_transfer(3000)
         super().closeEvent(event)

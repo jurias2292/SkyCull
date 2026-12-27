@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip"><strong>⬇ Download Latest Version (v1.2.0 — Windows Portable ZIP)</strong></a>
+  <a href="https://github.com/jurias2292/SkyCull/releases/download/v1.2.1/SkyCull-v1.2.1-Windows.zip"><strong>⬇ Download Latest Version (v1.2.1 — Windows Portable ZIP)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/jurias2292/SkyCull/releases/latest">Latest Release Notes</a>
   &nbsp;·&nbsp;
@@ -35,7 +35,7 @@
 
 SkyCull is distributed as a **portable Windows application**—no installer, admin privileges, or Python environment required.
 
-1. Download the latest release (**[`SkyCull-v1.2.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip)**) or pick a specific version from the [Versions & Downloads](#versions--downloads) table below.
+1. Download the latest release (**[`SkyCull-v1.2.1-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.1/SkyCull-v1.2.1-Windows.zip)**) or pick a specific version from the [Versions & Downloads](#versions--downloads) table below.
 2. Extract the ZIP archive into any folder you choose (for example, `SkyCull\`).
 3. Double-click **`SkyCull.exe`** to launch.
 4. **Windows SmartScreen prompt:** Because this portable release is unsigned, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. Click **`More info`** → **`Run anyway`** to start SkyCull.
@@ -49,7 +49,8 @@ The newest recommended version is always listed first. Older versions remain ava
 
 | Version | Status | Release Date | Portable Windows Download | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **`v1.2.0`** | **Latest (Recommended)** | 2026-12-27 | **[`SkyCull-v1.2.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip)** | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.0) — Multi-core CPU parallel FITS/XISF scanning, unified Auto-match Calibration Frames (Flats, Darks & Bias), thread-safe SEP & export counter fixes |
+| **`v1.2.1`** | **Latest (Recommended)** | 2026-12-27 | **[`SkyCull-v1.2.1-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.1/SkyCull-v1.2.1-Windows.zip)** | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.1) — Guided 4-step workflow (`Load Frames → Auto-Filter → Review → Export`), unified drag-and-drop multi-source staging queue, plain-English carousel rejection banners, top-bar Rig/Sessions/Target Progress tools, privacy-safe GitHub update checker, right-pane auto-wrap, and zero-flash in-place Auto-Filter updates |
+| `v1.2.0` | Previous | 2026-12-27 | [`SkyCull-v1.2.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.2.0/SkyCull-v1.2.0-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.2.0) — Multi-core CPU parallel FITS/XISF scanning, unified Auto-match Calibration Frames (Flats, Darks & Bias), thread-safe SEP & export counter fixes |
 | `v1.1.0` | Previous | 2026-12-25 | [`SkyCull-v1.1.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.1.0/SkyCull-v1.1.0-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.1.0) — Smart Flat Matcher, per-(Filter, Exposure) Auto grouping, reference-frame cutoffs, Sigma slider, Elongated badges, rolling-median drift compensation, multi-sensor arcsec FWHM, adaptive layout |
 | `v1.0.0` | Previous | 2026-12-25 | [`SkyCull-v1.0.0-Windows.zip`](https://github.com/jurias2292/SkyCull/releases/download/v1.0.0/SkyCull-v1.0.0-Windows.zip) | [Release Notes](https://github.com/jurias2292/SkyCull/releases/tag/v1.0.0) — Initial portable Windows release |
 
@@ -62,28 +63,31 @@ The newest recommended version is always listed first. Older versions remain ava
   - `./data/presets/*.json` — Named culling threshold presets
   - `./data/cache/` — Local stretched thumbnail cache
   - `./data/logs/` — Application logs and JSON export manifests
-- **100% Offline:** SkyCull never connects to the internet or sends telemetry.
+- **100% Offline Core (Optional Privacy-Safe Update Check):** All FITS/XISF inspection, culling, renaming, calibration matching, and SQLite tracking run 100% offline with zero telemetry. An optional one-way **Check for Updates** button in **Settings / About** (plus an unchecked-by-default startup toggle) fetches only the public `version.json` file from GitHub, compares versions locally, and fails silently when offline.
 - **Upgrading to a Newer Version:** Simply copy your existing `./data/` folder into the new release's folder next to `SkyCull.exe`. All saved sessions, equipment profiles, custom presets, and goals carry over automatically, and `skycull.db` migrates safely without data loss.
 
 ---
 
 ## Key Features
 
-- **Automated Multi-Core FITS & XISF Quality Triage (`astropy` + `sep`)**
+- **Guided 4-Step Workflow & Clean Top Utility Bar**
+  - Streamlined sequential layout (**`1. Load Frames → 2. Auto-Filter → 3. Review → 4. Export`**) so first-time users can follow the pipeline straight from the headers.
+  - Secondary tools (**Active Rig** dropdown defaulting to `Default Rig`, **Sessions** history browser, **Target Progress** bar chart, and **⚙ Settings / Check for Updates**) live in a compact top navigation bar—with the Rig selector also mirrored right inside **`4. Export`** for one-click summary copy.
+- **Unified Multi-Source Staging Queue & Calibration Auto-Matching (`1. Load Frames`)**
+  - Drag-and-drop folders and/or individual `.fit`/`.fits`/`.fts`/`.xisf` files—or use **`+ Add ▾`** (`Add Folder...` / `Add Files...`)—to **append** multiple nights/folders into one pre-scan queue with automatic path deduplication, expandable folder file previews, and per-file or per-folder removal before clicking **`Scan Frames`**.
+  - Collapsible **Calibration Frames (Optional — Flats / Darks / Bias)** drawer keeps the main flow uncluttered while offering **Auto-match Calibration Frames**: matches Flats, Darks, and Bias from shared archives (such as ASIAIR or N.I.N.A. libraries) using embedded FITS/XISF headers—unaffected by Windows Explorer copy dates.
+  - **Append to current session** mode with automatic deduplication, **Saved Sessions** reloader (with date + time timestamps), and a collapsible **Target Progress** summary card & full horizontal bar chart per filter.
+- **Automated Multi-Core FITS & XISF Quality Triage (`2. Auto-Filter` · `astropy` + `sep`)**
   - Parallel multi-core CPU scanning (automatically scales up to 8 CPU threads while keeping a core free for the UI and releasing pixel buffers immediately after thumbnailing) for fast 200+ frame and high-megapixel batches with zero GPU driver requirements.
-  - Detects star count, background median & RMS, FWHM/HFR (displayed in both pixels and arcseconds when `XPIXSZ` + `FOCALLEN` or Equipment Profile scale is available), eccentricity, adaptive per-target faint-cloud score, and outer-border obstruction/gradient anomalies (such as roof beams or trees) while remaining safe for bright nebulae, dithering, wide-field OSC, and high-megapixel full-frame sensors.
-  - Supports **per-`(Filter, Exposure)` Auto (MAD/IQR)** culling with configurable **Sigma / Sensitivity** (`Strict 1.5σ`, `Balanced 2.5σ`, `Lenient 3.5σ`, or custom), optional **chronological rolling-median sky-brightness drift compensation**, **Use Selected Frame as Cutoff** reference buttons, built-in target-based presets (*Best Frames (Strict)*, *Bright Nebula / High Contrast*, *Galaxies (Core & Star-Shape Safe)*, *Broadband*, *Narrowband*), and custom JSON presets.
-- **Interactive Dark-Mode Inspector (`PySide6` + `pyqtgraph`)**
+  - Clean beginner-friendly controls upfront (Presets, **Auto-Filter**, **Sensitivity** `Strict 1.5σ` / `Balanced 2.5σ` / `Lenient 3.5σ`, **Sky Brightness Drift** compensation, Star Count & Faint-Cloud sliders) with technical details (`bg_peak_sigma`, custom Sigma, Median ADU, FWHM, Eccentricity) neatly tucked into `?` tooltips and a collapsible **Advanced** drawer.
+  - Detects star count, background median & RMS, FWHM/HFR (in pixels and arcseconds), eccentricity, adaptive per-target faint-cloud score, and outer-border obstruction/gradient anomalies across mono, OSC/Bayer, bright nebulae, and full-frame sensors, with **Use Selected Frame as Cutoff** reference buttons and discreet inline recalculation progress.
+- **Interactive Dark-Mode Inspector & Plain-English Rejection Carousel (`3. Review` · `PySide6` + `pyqtgraph`)**
   - Screen-resolution-adaptive initial window and pane layout (freely resizable) with pan/zoom preview canvas and tri-state stretching: **Auto-Stretch (STF)** on, **Raw Linear (unstretched)** off, and live **Manual `Shadows / Midtones / Highlights`** sliders.
-  - Subtle **`Elongated`** warning badges on both the live readout and filmstrip thumbnails for wind-gust or guiding spikes, plus a clickable **Median vs. Star Count** scatter plot and mouse-wheel-scrollable bottom filmstrip synchronized across every view.
-- **Flexible 4-Row Intake, Unified Calibration Auto-Matching & Multi-Night Sessions**
-  - Independent Origin selectors for **Lights**, **Flats**, **Darks**, and **Bias**—each supporting both **Browse Folder...** and multi-select **Browse Files...** (`.fit`, `.fits`, `.fts`, `.xisf`).
-  - **Auto-match Calibration Frames (`Flats / Darks / Bias`)**: point any calibration row at a shared archive folder (such as an ASIAIR MasterFlat / Dark / Bias library) and match the exact frames for your Lights using embedded FITS/XISF headers—unaffected by Windows Explorer copy dates (Flats by camera, geometry, `FOCALLEN`, filter, closest night & `ROTATOR`; Darks by camera, geometry, `EXPTIME`, gain, offset, closest `CCD-TEMP` & library date; Bias by camera, geometry, gain, offset & freshest library date).
-  - **Append to current session** mode with automatic file-path deduplication, **Saved Sessions** reloader (with date + time timestamps), and a dedicated **Session Goals & Progress** horizontal bar chart per filter.
-- **Non-Destructive Export, `{telescope}` Renaming & XISF 1.0 Conversion**
-  - Defaults to **Copy** mode with live `Source → Destination` dry-run previews and collision safety (never deletes or overwrites raw originals; **Move** requires explicit confirmation).
+  - Clickable **Median vs. Star Count** scatter plot and mouse-wheel-scrollable bottom filmstrip carousel with **plain-English yellow rejection-reason banners** right next to `REJECT` (`Obstruction`, `Light Clouds`, `Elongated Stars`, `Bloated Stars`, `Extreme Gradient`, or `Obstruction +1` with full triggered-rule tooltips) and smooth in-place status updates.
+- **Non-Destructive Export, `{telescope}` Renaming & XISF 1.0 Conversion (`4. Export`)**
+  - Defaults to **Copy** mode with live `Source → Destination` dry-run previews, auto-wrapping filename previews, and collision safety (never deletes or overwrites raw originals; **Move** requires explicit confirmation).
   - Automatically organizes exports inside **`Destination/SkyCull/{Lights,Flats,Darks,Bias}/`**, includes a one-click **`Open Destination Folder`** button once export finishes, supports `{telescope}` filename tokens (from the active Equipment Profile or `TELESCOP` header), and includes an optional pure-Python **XISF 1.0** converter for exported calibration frames.
-  - One-click **Export CSV** and unified **Copy Summary** for AstroBin or social media posts.
+  - One-click **Export CSV** and unified **Copy Summary** for AstroBin or social media posts with inline Rig switching.
 
 ---
 

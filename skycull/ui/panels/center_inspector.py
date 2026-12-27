@@ -274,6 +274,12 @@ class CenterInspectorPanel(QWidget):
         outer.setContentsMargins(6, 8, 6, 8)
         outer.setSpacing(6)
 
+        step_hdr = QLabel("3. Review — Inspector & Metrics")
+        step_hdr.setStyleSheet(
+            f"font-size: 9.5pt; font-weight: 700; color: {PALETTE['accent']}; padding: 1px 2px;"
+        )
+        outer.addWidget(step_hdr)
+
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.addWidget(self._build_preview_section())
         splitter.addWidget(self._build_metrics_section())
@@ -282,7 +288,7 @@ class CenterInspectorPanel(QWidget):
         splitter.setStretchFactor(1, 2)
         splitter.setStretchFactor(2, 3)
 
-        outer.addWidget(splitter)
+        outer.addWidget(splitter, 1)
 
     def _build_preview_section(self) -> QWidget:
         wrapper = QWidget()

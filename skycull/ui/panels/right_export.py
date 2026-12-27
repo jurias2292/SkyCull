@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtCore import QRect, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -48,6 +49,54 @@ from skycull.core.models import EquipmentProfile, FrameRecord, SessionRecord
 from skycull.core.worker import TransferWorker
 
 
+class _WrappingPreviewLabel(QLabel):
+    """QLabel that wraps long unbroken filenames anywhere without widening its parent pane."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self.setMinimumWidth(0)
+        self.setWordWrap(True)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        avail = max(80, width - 4)
+        rect = self.fontMetrics().boundingRect(
+            QRect(0, 0, avail, 10000),
+            int(Qt.TextFlag.TextWrapAnywhere | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+            self.text(),
+        )
+        return max(self.fontMetrics().height() + 4, rect.height() + 4)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.fontMetrics().height() + 4)
+
+    def sizeHint(self) -> QSize:
+        w = self.width() if self.width() > 60 else 280
+        return QSize(0, self.heightForWidth(w))
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setToolTip(text)
+        self.updateGeometry()
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.setFont(self.font())
+        flags = int(
+            Qt.TextFlag.TextWrapAnywhere
+            | Qt.AlignmentFlag.AlignLeft
+            | Qt.AlignmentFlag.AlignVCenter
+        )
+        painter.drawText(self.contentsRect(), flags, self.text())
+
+
 class RightExportPanel(QWidget):
     """Right column: batch rename, calibration organizer, dry-run preview, exports, and bottom destination+Start."""
 
@@ -55,6 +104,8 @@ class RightExportPanel(QWidget):
     operation_mode_changed = Signal(str)
     transfers_completed = Signal(object)  # ExecutionResult
     status_message = Signal(str)
+    profile_selected = Signal(str)
+    edit_profile_requested = Signal()
 
     def __init__(
         self,
@@ -64,6 +115,7 @@ class RightExportPanel(QWidget):
         super().__init__(parent)
         self._manifest_dir = Path(manifest_dir) if manifest_dir is not None else None
         self._active_profile = EquipmentProfile()
+        self._syncing_profile_combo = False
         self._active_session: SessionRecord | None = None
         self._frames: list[FrameRecord] = []
         self._origin_dir = ""
@@ -91,6 +143,12 @@ class RightExportPanel(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(10)
 
+        step_hdr = QLabel("4. Export — Rename, Organize & Summaries")
+        step_hdr.setStyleSheet(
+            "font-size: 9.5pt; font-weight: 700; color: #38bdf8; padding: 1px 2px;"
+        )
+        layout.addWidget(step_hdr)
+
         # Natural top-to-bottom workflow: configure -> preview -> summaries -> destination & Start
         layout.addWidget(self._build_rename_group())
         layout.addWidget(self._build_calibration_group())
@@ -103,7 +161,7 @@ class RightExportPanel(QWidget):
         outer.addWidget(scroll)
 
     def _build_rename_group(self) -> QGroupBox:
-        group = QGroupBox("1. Filename & Rename Options")
+        group = QGroupBox("Filename & Transfer Mode")
         layout = QVBoxLayout(group)
         layout.setSpacing(7)
 
@@ -157,9 +215,8 @@ class RightExportPanel(QWidget):
         pat_layout.addLayout(chips_row_1)
         pat_layout.addLayout(chips_row_2)
 
-        self.rename_preview_lbl = QLabel()
+        self.rename_preview_lbl = _WrappingPreviewLabel()
         self.rename_preview_lbl.setProperty("role", "mono")
-        self.rename_preview_lbl.setWordWrap(True)
 
         mode_row = QHBoxLayout()
         self.copy_radio = QRadioButton("Copy (Safe Default)")
@@ -191,7 +248,7 @@ class RightExportPanel(QWidget):
         return group
 
     def _build_calibration_group(self) -> QGroupBox:
-        group = QGroupBox("2. Calibration Frame Organizer (Flats / Darks / Biases)")
+        group = QGroupBox("Calibration Organizer (Flats / Darks / Biases)")
         layout = QVBoxLayout(group)
         layout.setSpacing(7)
 
@@ -235,6 +292,10 @@ class RightExportPanel(QWidget):
         )
         self.flats_count_lbl.setProperty("role", "muted")
         self.flats_count_lbl.setWordWrap(True)
+        self.flats_count_lbl.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.flats_count_lbl.setMinimumWidth(0)
 
         self.flats_dry_run_btn = QPushButton("Preview Calibration Mapping")
         self.flats_dry_run_btn.clicked.connect(self.preview_organize_calibration)
@@ -249,13 +310,17 @@ class RightExportPanel(QWidget):
         return group
 
     def _build_dry_run_group(self) -> QGroupBox:
-        group = QGroupBox("3. Dry-Run Preview (Source → Destination)")
+        group = QGroupBox("Dry-Run Preview (Source → Destination)")
         layout = QVBoxLayout(group)
         layout.setSpacing(6)
 
         self.dry_run_header_lbl = QLabel("No frames queued yet.")
         self.dry_run_header_lbl.setProperty("role", "muted")
         self.dry_run_header_lbl.setWordWrap(True)
+        self.dry_run_header_lbl.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.dry_run_header_lbl.setMinimumWidth(0)
 
         self.dry_run_table = QTableWidget(0, 2)
         self.dry_run_table.setHorizontalHeaderLabels(["Source", "Destination"])
@@ -263,6 +328,8 @@ class RightExportPanel(QWidget):
         self.dry_run_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.dry_run_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.dry_run_table.setAlternatingRowColors(False)
+        self.dry_run_table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.dry_run_table.setMinimumWidth(0)
         self.dry_run_table.setMinimumHeight(125)
         self.dry_run_table.setMaximumHeight(185)
         header = self.dry_run_table.horizontalHeader()
@@ -274,9 +341,27 @@ class RightExportPanel(QWidget):
         return group
 
     def _build_exports_group(self) -> QGroupBox:
-        group = QGroupBox("4. Exports & Session Summary")
+        group = QGroupBox("CSV & Session Summary")
         layout = QVBoxLayout(group)
         layout.setSpacing(8)
+
+        rig_row = QHBoxLayout()
+        rig_row.setSpacing(5)
+        rig_lbl = QLabel("Active Rig:")
+        rig_lbl.setProperty("role", "muted")
+        self.profile_combo = QComboBox()
+        self.profile_combo.addItem("Default Rig")
+        self.profile_combo.setToolTip(
+            "Select the equipment profile used for summary copy and {telescope} filename tokens."
+        )
+        self.profile_combo.currentTextChanged.connect(self._on_export_profile_changed)
+        self.edit_profile_btn = QPushButton("Edit")
+        self.edit_profile_btn.setProperty("variant", "compact")
+        self.edit_profile_btn.setToolTip("Edit or add saved Equipment Profiles.")
+        self.edit_profile_btn.clicked.connect(self.edit_profile_requested.emit)
+        rig_row.addWidget(rig_lbl)
+        rig_row.addWidget(self.profile_combo, 1)
+        rig_row.addWidget(self.edit_profile_btn)
 
         actions_row = QHBoxLayout()
         self.csv_btn = QPushButton("Export CSV")
@@ -295,13 +380,14 @@ class RightExportPanel(QWidget):
         self.summary_preview.setReadOnly(True)
         self.summary_preview.setMinimumHeight(130)
 
+        layout.addLayout(rig_row)
         layout.addLayout(actions_row)
         layout.addWidget(QLabel("Session Summary Preview"))
         layout.addWidget(self.summary_preview)
         return group
 
     def _build_destination_group(self) -> QGroupBox:
-        group = QGroupBox("5. Destination Folder & Execute")
+        group = QGroupBox("Destination Folder & Execute")
         layout = QVBoxLayout(group)
         layout.setSpacing(7)
 
@@ -499,8 +585,32 @@ class RightExportPanel(QWidget):
         self._active_session = session
         self._refresh_summary_preview()
 
+    def set_profile_choices(self, profile_names: list[str], active_name: str) -> None:
+        """Synchronize the inline Export rig selector with the top-bar Equipment Profiles list."""
+        self._syncing_profile_combo = True
+        try:
+            self.profile_combo.clear()
+            for name in profile_names:
+                self.profile_combo.addItem(name)
+            idx = self.profile_combo.findText(active_name)
+            if idx >= 0:
+                self.profile_combo.setCurrentIndex(idx)
+        finally:
+            self._syncing_profile_combo = False
+
+    def _on_export_profile_changed(self, name: str) -> None:
+        if not self._syncing_profile_combo and name.strip():
+            self.profile_selected.emit(name.strip())
+
     def set_equipment_profile(self, profile: EquipmentProfile) -> None:
         self._active_profile = profile
+        self._syncing_profile_combo = True
+        try:
+            idx = self.profile_combo.findText(profile.name)
+            if idx >= 0:
+                self.profile_combo.setCurrentIndex(idx)
+        finally:
+            self._syncing_profile_combo = False
         self._update_rename_preview()
         self._refresh_summary_preview()
         if self._frames:
